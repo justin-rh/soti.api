@@ -964,9 +964,13 @@
             </div>
 
             <div id="report-coverage-view" class="hidden">
-              <div id="coverage-scope-note" class="coverage-scope-note hidden">
+              <div id="coverage-scope-note" class="coverage-scope-note hidden" role="note">
                 <button type="button" id="coverage-scope-note-close" class="coverage-scope-note-close" aria-label="Hide this note">✕</button>
-                <strong>How to read Expected / Missing:</strong> both are scoped to whatever MobiControl's real targeting rule for this profile/policy currently reaches &mdash; not the whole fleet. If something is targeted at a handful of specific devices instead of a full device group, "100% of Expected" only means those specific devices have it; it says nothing about everyone else. Those other devices show up separately under "Out of scope" below, since the rule was never told to reach them.
+                <span class="coverage-scope-note-icon" aria-hidden="true">ⓘ</span>
+                <div class="coverage-scope-note-body">
+                  <div class="coverage-scope-note-title">Expected &amp; Missing track the targeting rule, not the whole fleet</div>
+                  <p>If a profile or policy targets only a handful of devices instead of a full group, "100% of Expected" means just those devices &mdash; it says nothing about everyone else. Devices the rule never reached show up separately under <strong>Out of scope</strong> below.</p>
+                </div>
               </div>
               <button type="button" id="coverage-scope-note-reopen" class="coverage-scope-note-reopen hidden">ⓘ About Expected / Missing</button>
               <div id="report-group-gaps" class="hidden" style="margin-bottom:12px;"></div>
@@ -1113,6 +1117,21 @@
       </div>
       <div class="modal-body">
         <pre id="config-viewer-body" class="mcapp-schema" style="max-height:70vh;"></pre>
+      </div>
+    </div>
+  </div>
+
+  <div id="device-detail-modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-panel modal-panel--wide" role="dialog" aria-modal="true" aria-label="Device detail">
+      <div class="modal-header">
+        <h3 id="device-detail-modal-title">Device</h3>
+        <button type="button" id="device-detail-modal-close" class="modal-close" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="device-detail-modal-error" class="no-results hidden" style="padding:16px;"></div>
+        <div id="device-detail-modal-body">
+          <div class="cell-na" style="padding:16px 0;">Loading&hellip;</div>
+        </div>
       </div>
     </div>
   </div>

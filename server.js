@@ -1661,13 +1661,16 @@ app.get('/api/reports/device-audit', async (req, res) => {
           if (!has && !expected) totalExcluded += 1;
           if (!groupMap.has(groupKey)) groupMap.set(groupKey, { group: d.group, model, actualDevices: [], missingDevices: [], extraDevices: [], excludedDevices: [], expectedCount: 0 });
           const g = groupMap.get(groupKey);
+          // { id, name } instead of a bare name so the UI can link each
+          // device tag to /api/mc/devices/{id} for a detail popup.
+          const deviceRef = { id: d.id, name: d.name };
           if (expected) {
             g.expectedCount += 1;
-            if (has) g.actualDevices.push(d.name); else g.missingDevices.push(d.name);
+            if (has) g.actualDevices.push(deviceRef); else g.missingDevices.push(deviceRef);
           } else if (has) {
-            g.extraDevices.push(d.name);
+            g.extraDevices.push(deviceRef);
           } else {
-            g.excludedDevices.push(d.name);
+            g.excludedDevices.push(deviceRef);
           }
         });
         const allGroupRows = [...groupMap.values()];

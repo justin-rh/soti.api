@@ -1257,6 +1257,7 @@
       mc.notesCache[deviceId] = { status: 'error', error: e.message };
     }
     if (mc.expandedId === deviceId) renderMcTable();
+    if (deviceDetailModal.deviceId === deviceId) renderDeviceDetailModalBody();
   }
 
   async function submitMcDeviceNote(deviceId, deviceName, noteText, btn) {
@@ -1274,6 +1275,7 @@
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       mc.notesCache[deviceId] = { status: 'loaded', notes: data.notes || [] };
       renderMcTable();
+      if (deviceDetailModal.deviceId === deviceId) renderDeviceDetailModalBody();
     } catch (e) {
       alert('Could not save note: ' + e.message);
       btn.disabled = false;
@@ -1326,6 +1328,7 @@
       mc.detailCache[deviceId] = { status: 'error', error: e.message };
     }
     if (mc.expandedId === deviceId) renderMcTable();
+    if (deviceDetailModal.deviceId === deviceId) renderDeviceDetailModalBody();
   }
 
   function isProfileStatusHealthy(status) {
@@ -1404,6 +1407,59 @@
     return gb >= 1 ? `${gb.toFixed(1)} GB` : `${(num / (1024 ** 2)).toFixed(0)} MB`;
   }
 
+  // Shared between the MobiControl tab's inline expanded row and the
+  // standalone Device Detail modal (opened by clicking a device tag
+  // elsewhere, e.g. Profile & Policy Coverage) so both show identical data.
+  function buildDeviceDetailContent(deviceId, deviceName, data) {
+    const detail = data.detail || {};
+    const mem    = detail.Memory || {};
+    const av     = detail.Antivirus || {};
+    const attrs  = data.customAttributes || [];
+
+    const storageSection = `
+      <h4>Storage &amp; Battery</h4>
+      <div class="detail-stat-grid">
+        ${statRow('Battery', detail.BatteryStatus != null ? `${detail.BatteryStatus}%` : null)}
+        ${statRow('Total Storage', formatBytes(mem.TotalStorage))}
+        ${statRow('Available Storage', formatBytes(mem.AvailableStorage))}
+        ${statRow('Total Memory', formatBytes(mem.TotalMemory))}
+        ${statRow('Available Memory', formatBytes(mem.AvailableMemory))}
+        ${statRow('Last Virus Scan', av.LastVirusScan ? relativeTime(new Date(av.LastVirusScan)) : null)}
+        ${statRow('Infected Files', av.InfectedFilesCount)}
+      </div>`;
+
+    const securitySection = `
+      <h4>Enrollment &amp; Security</h4>
+      <div class="detail-stat-grid">
+        ${statRow('Agent Version', detail.AgentVersion)}
+        ${statRow('Android API Level', detail.AndroidApiLevel)}
+        ${statRow('Device Admin', detail.AndroidDeviceAdmin)}
+        ${statRow('SafetyNet Attestation', detail.SafetynetAttestationStatus)}
+        ${statRow('Android Enterprise', detail.AndroidForWork && detail.AndroidForWork.AfwProvisionStage)}
+        ${statRow('Enterprise Name', detail.AndroidForWork && detail.AndroidForWork.AndroidEnterpriseName)}
+        ${statRow('Exchange Status', detail.ExchangeStatus)}
+        ${statRow('Exchange Blocked', detail.ExchangeBlocked)}
+      </div>`;
+
+    const attrsSection = attrs.length
+      ? `<h4>Custom Attributes</h4>
+         <div class="detail-stat-grid">
+           ${attrs.map((a) => statRow(a.Name, a.Value)).join('') || '<span class="cell-na">No values set</span>'}
+         </div>`
+      : '';
+
+    return `
+      <div class="mcapp-detail">
+        ${storageSection}
+        ${securitySection}
+        ${buildMcProfilesSection(data.profiles)}
+        ${attrsSection}
+        ${buildMcNotesSection(deviceId, deviceName)}
+        <h4>All Fields</h4>
+        <pre class="mcapp-schema">${highlightJson(detail)}</pre>
+      </div>`;
+  }
+
   function buildMcDeviceDetailRow(deviceId) {
     const tr = document.createElement('tr');
     tr.className = 'mc-detail-row';
@@ -1417,53 +1473,7 @@
     } else if (entry.status === 'error') {
       inner = `<span class="cell-na">Failed to load detail: ${esc(entry.error)}</span>${buildMcNotesSection(deviceId, deviceName)}`;
     } else {
-      const detail = entry.data.detail || {};
-      const mem    = detail.Memory || {};
-      const av     = detail.Antivirus || {};
-      const attrs  = entry.data.customAttributes || [];
-
-      const storageSection = `
-        <h4>Storage &amp; Battery</h4>
-        <div class="detail-stat-grid">
-          ${statRow('Battery', detail.BatteryStatus != null ? `${detail.BatteryStatus}%` : null)}
-          ${statRow('Total Storage', formatBytes(mem.TotalStorage))}
-          ${statRow('Available Storage', formatBytes(mem.AvailableStorage))}
-          ${statRow('Total Memory', formatBytes(mem.TotalMemory))}
-          ${statRow('Available Memory', formatBytes(mem.AvailableMemory))}
-          ${statRow('Last Virus Scan', av.LastVirusScan ? relativeTime(new Date(av.LastVirusScan)) : null)}
-          ${statRow('Infected Files', av.InfectedFilesCount)}
-        </div>`;
-
-      const securitySection = `
-        <h4>Enrollment &amp; Security</h4>
-        <div class="detail-stat-grid">
-          ${statRow('Agent Version', detail.AgentVersion)}
-          ${statRow('Android API Level', detail.AndroidApiLevel)}
-          ${statRow('Device Admin', detail.AndroidDeviceAdmin)}
-          ${statRow('SafetyNet Attestation', detail.SafetynetAttestationStatus)}
-          ${statRow('Android Enterprise', detail.AndroidForWork && detail.AndroidForWork.AfwProvisionStage)}
-          ${statRow('Enterprise Name', detail.AndroidForWork && detail.AndroidForWork.AndroidEnterpriseName)}
-          ${statRow('Exchange Status', detail.ExchangeStatus)}
-          ${statRow('Exchange Blocked', detail.ExchangeBlocked)}
-        </div>`;
-
-      const attrsSection = attrs.length
-        ? `<h4>Custom Attributes</h4>
-           <div class="detail-stat-grid">
-             ${attrs.map((a) => statRow(a.Name, a.Value)).join('') || '<span class="cell-na">No values set</span>'}
-           </div>`
-        : '';
-
-      inner = `
-        <div class="mcapp-detail">
-          ${storageSection}
-          ${securitySection}
-          ${buildMcProfilesSection(entry.data.profiles)}
-          ${attrsSection}
-          ${buildMcNotesSection(deviceId, deviceName)}
-          <h4>All Fields</h4>
-          <pre class="mcapp-schema">${highlightJson(detail)}</pre>
-        </div>`;
+      inner = buildDeviceDetailContent(deviceId, deviceName, entry.data);
     }
 
     tr.innerHTML = `<td colspan="11">${inner}</td>`;
@@ -2869,6 +2879,75 @@
         </thead>
         <tbody>${rows || '<tr><td colspan="3"><span class="cell-na">No profiles found on either device</span></td></tr>'}</tbody>
       </table>`;
+  }
+
+  // ─── Device Detail modal ─────────────────────────────────────────────────────
+  // Standalone popup for jumping into a single device's full detail from
+  // anywhere in the app that lists a device by name (e.g. a device tag in
+  // Profile & Policy Coverage), without needing the MobiControl tab open.
+  // Reuses mc.detailCache/mc.notesCache so it never re-fetches data the MC
+  // tab already has, and vice versa.
+  const deviceDetailModal = { deviceId: null, deviceName: null, el: {} };
+
+  function initDeviceDetailModal() {
+    const e = deviceDetailModal.el;
+    e.backdrop = document.getElementById('device-detail-modal-backdrop');
+    e.title    = document.getElementById('device-detail-modal-title');
+    e.errorEl  = document.getElementById('device-detail-modal-error');
+    e.body     = document.getElementById('device-detail-modal-body');
+    e.closeBtn = document.getElementById('device-detail-modal-close');
+
+    e.closeBtn.addEventListener('click', closeDeviceDetailModal);
+    e.backdrop.addEventListener('click', (ev) => { if (ev.target === e.backdrop) closeDeviceDetailModal(); });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && !e.backdrop.classList.contains('hidden')) closeDeviceDetailModal();
+    });
+  }
+
+  function closeDeviceDetailModal() {
+    deviceDetailModal.el.backdrop.classList.add('hidden');
+    deviceDetailModal.deviceId = null;
+  }
+
+  function openDeviceDetailModal(deviceId, deviceName) {
+    const e = deviceDetailModal.el;
+    deviceDetailModal.deviceId = deviceId;
+    deviceDetailModal.deviceName = deviceName;
+    e.title.textContent = deviceName || deviceId;
+    e.errorEl.classList.add('hidden');
+    e.backdrop.classList.remove('hidden');
+    if (!mc.detailCache[deviceId]) {
+      mc.detailCache[deviceId] = { status: 'loading' };
+      fetchMcDeviceDetail(deviceId);
+    }
+    if (!mc.notesCache[deviceId]) {
+      mc.notesCache[deviceId] = { status: 'loading' };
+      fetchMcDeviceNotes(deviceId);
+    }
+    renderDeviceDetailModalBody();
+  }
+
+  function renderDeviceDetailModalBody() {
+    const e = deviceDetailModal.el;
+    const { deviceId, deviceName } = deviceDetailModal;
+    if (!deviceId) return;
+    const entry = mc.detailCache[deviceId] || { status: 'loading' };
+    let inner;
+    if (entry.status === 'loading') {
+      inner = `<span class="cell-na">Loading device detail&hellip;</span>${buildMcNotesSection(deviceId, deviceName)}`;
+    } else if (entry.status === 'error') {
+      inner = `<span class="cell-na">Failed to load detail: ${esc(entry.error)}</span>${buildMcNotesSection(deviceId, deviceName)}`;
+    } else {
+      inner = buildDeviceDetailContent(deviceId, deviceName, entry.data);
+    }
+    e.body.innerHTML = inner;
+    const addBtn = e.body.querySelector('.device-note-add-btn');
+    if (addBtn) {
+      addBtn.addEventListener('click', () => {
+        const textarea = e.body.querySelector('.device-note-input');
+        submitMcDeviceNote(deviceId, deviceName, textarea.value, addBtn);
+      });
+    }
   }
 
   // ─── MobiControl Profiles tab ────────────────────────────────────────────────
@@ -4375,6 +4454,25 @@
     return DEVICE_FIELDS.find((f) => f.key === key) || { key, label: key };
   }
 
+  // Columns actually rendered in the Profile & Policy Coverage table
+  // (#report-coverage-table). Kept separate from DEVICE_FIELDS because that
+  // report never shows the plain device table — see updateReportViewToggle().
+  const COVERAGE_COLUMNS = [
+    { key: 'name', label: 'Name' },
+    { key: 'kind', label: 'Kind' },
+    { key: 'scope', label: 'Scope' },
+    { key: 'appliedTo', label: 'Applied To' },
+    { key: 'expectedOn', label: 'Expected On' },
+    { key: 'missing', label: 'Missing' },
+    { key: 'pctOfExpected', label: '% of Expected' },
+  ];
+
+  // The Columns/Views controls must reflect whichever table is actually
+  // visible for the active report, not the report profile's device columns.
+  function activeColumnsConfig() {
+    return activeReportId === 'device-audit' ? COVERAGE_COLUMNS : reportColumns();
+  }
+
   // Built-in report profiles. User-created reports (loaded from
   // /api/custom-reports) are appended after them — each gets its own profile
   // in the sidebar and its own independent state below.
@@ -4652,7 +4750,7 @@
   // has more than a handful of devices.
   function deviceTags(devices) {
     if (!devices || !devices.length) return '—';
-    return `<div class="device-tag-list">${devices.map((d) => `<span class="device-tag">${esc(d)}</span>`).join('')}</div>`;
+    return `<div class="device-tag-list">${devices.map((d) => `<button type="button" class="device-tag" data-device-id="${esc(d.id)}" data-device-name="${esc(d.name)}" title="View device details">${esc(d.name)}</button>`).join('')}</div>`;
   }
 
   function renderCoverageTable() {
@@ -4790,6 +4888,9 @@
         renderCoverageTable();
       });
     });
+    body.querySelectorAll('.device-tag[data-device-id]').forEach((tag) => {
+      tag.addEventListener('click', () => openDeviceDetailModal(tag.dataset.deviceId, tag.dataset.deviceName));
+    });
   }
 
   function exportCoverageCsv() {
@@ -4799,13 +4900,13 @@
     coverage.forEach((c) => {
       const pct = c.globalPct === null ? '' : c.globalPct;
       const excludedCount = c.totalExcluded || 0;
-      const excludedDevices = (c.excludedGroups || []).flatMap((g) => g.devices).join('; ');
+      const excludedDevices = (c.excludedGroups || []).flatMap((g) => g.devices).map((d) => d.name).join('; ');
       if (!c.groups.length) {
         rows.push([c.name, c.kind, c.scope, '', '', 0, 0, 0, '', 0, '', pct, c.isDriftUntargeted ? 'Yes' : 'No', excludedCount, excludedDevices]);
         return;
       }
       c.groups.forEach((g) => {
-        rows.push([c.name, c.kind, c.scope, g.group, g.model, g.actualCount, g.expectedCount, g.missingCount, g.missingDevices.join('; '), g.extraCount || 0, (g.extraDevices || []).join('; '), pct, c.isDriftUntargeted ? 'Yes' : 'No', excludedCount, excludedDevices]);
+        rows.push([c.name, c.kind, c.scope, g.group, g.model, g.actualCount, g.expectedCount, g.missingCount, g.missingDevices.map((d) => d.name).join('; '), g.extraCount || 0, (g.extraDevices || []).map((d) => d.name).join('; '), pct, c.isDriftUntargeted ? 'Yes' : 'No', excludedCount, excludedDevices]);
       });
     });
     downloadCsvData('device-audit-coverage.csv', headers, rows);
@@ -4815,7 +4916,7 @@
     const list = document.getElementById('report-columns-list');
     if (!list) return;
     const state = activeState();
-    list.innerHTML = reportColumns().map((col) => {
+    list.innerHTML = activeColumnsConfig().map((col) => {
       const isHidden = state.hidden.has(col.key);
       return `
         <label class="tab-dropdown-item" style="display:flex;align-items:center;gap:8px;padding:4px 8px;">
@@ -4837,11 +4938,26 @@
     const style = document.getElementById('report-col-visibility');
     if (style) style.remove();
     const state = activeState();
-    const cols = reportColumns();
+    const isCoverage = activeReportId === 'device-audit';
+    const cols = activeColumnsConfig();
+    // The coverage table has a leading expand-toggle column that isn't in
+    // COVERAGE_COLUMNS, so every column index shifts right by one there.
+    // Each expanded row embeds its own <table> (group/excluded breakdown)
+    // inside a colspan cell — a plain descendant selector would reach into
+    // those nested tables' headers too (same nth-child position, wrong
+    // table), hiding a header with no matching data cell hidden underneath.
+    // "> thead"/"> tbody" (direct-child) keeps this scoped to the outer
+    // table only; .coverage-row further excludes the outer table's own
+    // detail/excluded rows, which use a colspan layout, not one cell per column.
+    const tableSel  = isCoverage ? '#report-coverage-table' : '#report-table';
+    const headSel    = `${tableSel} > thead > tr > th`;
+    const bodyRowSel = isCoverage ? `${tableSel} > tbody > tr.coverage-row` : `${tableSel} > tbody > tr`;
+    const offset = isCoverage ? 1 : 0;
     const rules = cols
       .map((col, idx) => {
         if (!state.hidden.has(col.key)) return null;
-        return `#report-table thead th:nth-child(${idx + 1}), #report-table tbody td:nth-child(${idx + 1}) { display: none; }`;
+        const n = idx + 1 + offset;
+        return `${headSel}:nth-child(${n}), ${bodyRowSel} > td:nth-child(${n}) { display: none; }`;
       })
       .filter(Boolean)
       .join('\n');
@@ -5321,6 +5437,7 @@
     initPolicyLogsModal();
     initDeviceCompareModal();
     initConfigViewerModal();
+    initDeviceDetailModal();
     initProfilesList();
     initAppPoliciesList();
     initPing();
