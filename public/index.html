@@ -288,6 +288,9 @@
         <select id="mc-filter-group" class="filter-select" aria-label="Filter by group">
           <option value="">All Groups</option>
         </select>
+        <select id="mc-filter-tag" class="filter-select" aria-label="Filter by tag">
+          <option value="">All Tags</option>
+        </select>
         <button id="mc-clear-filters" class="btn-clear" title="Clear all filters">Clear</button>
         <button id="mc-compare-btn" class="btn btn--sm" disabled title="Select 2 devices to compare">Compare (0/2)</button>
       </section>
@@ -295,19 +298,19 @@
       <section class="ping-controls" style="gap: 8px;">
         <div class="ping-controls-row">
           <div class="tab-group">
-            <button type="button" id="mc-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
+            <button type="button" id="mobicontrol-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
               ⚙ Columns
             </button>
-            <div id="mc-columns-dropdown" class="tab-dropdown hidden" role="menu">
-              <div id="mc-columns-list"></div>
+            <div id="mobicontrol-columns-dropdown" class="tab-dropdown hidden" role="menu">
+              <div id="mobicontrol-columns-list"></div>
             </div>
           </div>
           <div class="tab-group">
-            <button type="button" id="mc-views-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
+            <button type="button" id="mobicontrol-views-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
               Views
             </button>
-            <div id="mc-views-dropdown" class="tab-dropdown hidden" role="menu">
-              <div id="mc-views-list"></div>
+            <div id="mobicontrol-views-dropdown" class="tab-dropdown hidden" role="menu">
+              <div id="mobicontrol-views-list"></div>
             </div>
           </div>
           <button type="button" id="mc-save-view-btn" class="btn btn--sm" title="Save current view configuration">
@@ -325,6 +328,7 @@
             <tr>
               <th class="col-mc-compare"></th>
               <th class="col-mc-name"       data-sort-mc="name">Name <span class="sort-icon">↕</span></th>
+              <th class="col-mc-tags">Tags</th>
               <th class="col-mc-platform"   data-sort-mc="platform">Platform <span class="sort-icon">↕</span></th>
               <th class="col-mc-model"      data-sort-mc="model">Model <span class="sort-icon">↕</span></th>
               <th class="col-mc-group"      data-sort-mc="group">Group <span class="sort-icon">↕</span></th>
@@ -338,7 +342,7 @@
           </thead>
           <tbody id="mc-table-body">
             <tr class="table-placeholder">
-              <td colspan="11">Loading device data&hellip;</td>
+              <td colspan="12">Loading device data&hellip;</td>
             </tr>
           </tbody>
         </table>
@@ -829,19 +833,19 @@
       <section class="ping-controls" style="gap: 8px;">
         <div class="ping-controls-row">
           <div class="tab-group">
-            <button type="button" id="portal-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
+            <button type="button" id="portals-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
               ⚙ Columns
             </button>
-            <div id="portal-columns-dropdown" class="tab-dropdown hidden" role="menu">
-              <div id="portal-columns-list"></div>
+            <div id="portals-columns-dropdown" class="tab-dropdown hidden" role="menu">
+              <div id="portals-columns-list"></div>
             </div>
           </div>
           <div class="tab-group">
-            <button type="button" id="portal-views-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
+            <button type="button" id="portals-views-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
               Views
             </button>
-            <div id="portal-views-dropdown" class="tab-dropdown hidden" role="menu">
-              <div id="portal-views-list"></div>
+            <div id="portals-views-dropdown" class="tab-dropdown hidden" role="menu">
+              <div id="portals-views-list"></div>
             </div>
           </div>
           <button type="button" id="portal-save-view-btn" class="btn btn--sm" title="Save current view configuration">

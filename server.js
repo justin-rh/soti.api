@@ -19,6 +19,19 @@ const CLIENT_SECRET = process.env.SOTI_CLIENT_SECRET;
 const USERNAME = process.env.SOTI_USERNAME;
 const PASSWORD = process.env.SOTI_PASSWORD;
 
+// Fixed device-tag catalog for the MobiControl device list. Not user-editable
+// yet (no admin panel exists) — add/rename tags here until one exists.
+const DEVICE_TAGS = [
+  { key: 'needs_repair',  label: 'Needs Repair',   color: '#ef4444' },
+  { key: 'under_review',  label: 'Under Review',   color: '#f59e0b' },
+  { key: 'loaner',        label: 'Loaner',         color: '#3b82f6' },
+  { key: 'spare',         label: 'Spare',          color: '#8b5cf6' },
+  { key: 'missing',       label: 'Missing / Lost', color: '#dc2626' },
+  { key: 'awaiting_wipe', label: 'Awaiting Wipe',  color: '#64748b' },
+  { key: 'retired',       label: 'Retired',        color: '#475569' },
+];
+const DEVICE_TAG_KEYS = new Set(DEVICE_TAGS.map((t) => t.key));
+
 // ─── SQLite setup ─────────────────────────────────────────────────────────────
 
 const db = new Database(path.join(__dirname, 'history.db'));
@@ -79,11 +92,21 @@ db.exec(`
     config     TEXT    NOT NULL,
     created_at TEXT    NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS device_tags (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id   TEXT    NOT NULL,
+    device_name TEXT    NOT NULL DEFAULT '',
+    tag         TEXT    NOT NULL,
+    tagged_by   TEXT    NOT NULL,
+    created_at  TEXT    NOT NULL,
+    UNIQUE(device_id, tag)
+  );
   CREATE INDEX IF NOT EXISTS idx_cal_device ON calibration_events(device_id);
   CREATE INDEX IF NOT EXISTS idx_cal_time   ON calibration_events(triggered_at);
   CREATE INDEX IF NOT EXISTS idx_saved_views_scope ON saved_views(scope);
   CREATE INDEX IF NOT EXISTS idx_activity_device_time ON label_activity_events(device_id, recorded_at);
   CREATE INDEX IF NOT EXISTS idx_mc_notes_device ON mc_device_notes(device_id);
+  CREATE INDEX IF NOT EXISTS idx_device_tags_device ON device_tags(device_id);
 `);
 
 // Migrate reader_host_state to add cached reader-API columns (firmware survives offline checks)
@@ -179,6 +202,14 @@ const stmt = {
     INSERT INTO mc_device_notes (device_id, device_name, technician, note, created_at)
     VALUES (?, ?, ?, ?, ?)
   `),
+  getAllDeviceTags: db.prepare('SELECT device_id, tag FROM device_tags'),
+  getDeviceTags:    db.prepare('SELECT * FROM device_tags WHERE device_id = ? ORDER BY created_at DESC'),
+  insertDeviceTag:  db.prepare(`
+    INSERT INTO device_tags (device_id, device_name, tag, tagged_by, created_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(device_id, tag) DO NOTHING
+  `),
+  deleteDeviceTag:  db.prepare('DELETE FROM device_tags WHERE device_id = ? AND tag = ?'),
 };
 
 // Keep 30 days of label activity history
@@ -1103,6 +1134,48 @@ app.post('/api/mc/devices/:id/notes', (req, res) => {
   }
 });
 
+// Fixed status tags (Needs Repair, Loaner, etc.) a technician can put on a
+// device. No admin panel yet, so the catalog above is the only place to add
+// or rename one for now.
+app.get('/api/mc/tags', (req, res) => {
+  res.json({ tags: DEVICE_TAGS });
+});
+
+app.get('/api/mc/devices/:id/tags', (req, res) => {
+  try {
+    const tags = stmt.getDeviceTags.all(req.params.id);
+    res.json({ tags });
+  } catch (err) {
+    console.error('[/api/mc/devices/:id/tags GET]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/mc/devices/:id/tags', (req, res) => {
+  const { tag, taggedBy, deviceName } = req.body || {};
+  if (!tag || !DEVICE_TAG_KEYS.has(tag)) return res.status(400).json({ error: 'Unknown tag' });
+  if (!taggedBy || !taggedBy.trim()) return res.status(400).json({ error: 'taggedBy is required' });
+  try {
+    stmt.insertDeviceTag.run(req.params.id, deviceName || '', tag, taggedBy.trim(), new Date().toISOString());
+    const tags = stmt.getDeviceTags.all(req.params.id);
+    res.json({ tags });
+  } catch (err) {
+    console.error('[/api/mc/devices/:id/tags POST]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/mc/devices/:id/tags/:tag', (req, res) => {
+  try {
+    stmt.deleteDeviceTag.run(req.params.id, req.params.tag);
+    const tags = stmt.getDeviceTags.all(req.params.id);
+    res.json({ tags });
+  } catch (err) {
+    console.error('[/api/mc/devices/:id/tags DELETE]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Full per-device detail (memory/storage, battery, antivirus, enrollment/security
 // state, Exchange status, etc.) plus custom attributes — much richer than the
 // bulk /devices list, fetched lazily only when a device row is expanded.
@@ -1322,6 +1395,13 @@ app.get('/api/mc/devices', async (req, res) => {
       if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
+
+    const tagsByDevice = new Map();
+    for (const row of stmt.getAllDeviceTags.all()) {
+      if (!tagsByDevice.has(row.device_id)) tagsByDevice.set(row.device_id, []);
+      tagsByDevice.get(row.device_id).push(row.tag);
+    }
+    devices.forEach((d) => { d.tags = tagsByDevice.get(String(d.id)) || []; });
     const online       = devices.filter((d) => d.isOnline).length;
     const offline      = devices.filter((d) => !d.isOnline).length;
     const nonCompliant = devices.filter((d) => d.compliance && d.compliance.toLowerCase().includes('non')).length;

@@ -810,6 +810,8 @@
     expandedId:     null,
     detailCache:    {}, // { [deviceId]: { status: 'loading'|'loaded'|'error', data, error } }
     notesCache:     {}, // { [deviceId]: { status: 'loading'|'loaded'|'error', notes, error } }
+    tagsCache:      {}, // { [deviceId]: { status: 'loading'|'loaded'|'error', tags, error } }
+    tagCatalog:     [], // [{ key, label, color }] — fixed list from /api/mc/tags
     compareIds:     [], // up to 2 device ids selected for comparison
   };
 
@@ -826,6 +828,7 @@
     e.filterStatus      = document.getElementById('mc-filter-status');
     e.filterCompliance  = document.getElementById('mc-filter-compliance');
     e.filterGroup       = document.getElementById('mc-filter-group');
+    e.filterTag         = document.getElementById('mc-filter-tag');
     e.btnClear          = document.getElementById('mc-clear-filters');
     e.tableBody         = document.getElementById('mc-table-body');
     e.noResults         = document.getElementById('mc-no-results');
@@ -841,14 +844,18 @@
     e.filterStatus.addEventListener('change', renderMcTable);
     e.filterCompliance.addEventListener('change', renderMcTable);
     e.filterGroup.addEventListener('change', renderMcTable);
+    e.filterTag.addEventListener('change', renderMcTable);
     e.btnClear.addEventListener('click', () => {
       e.filterSearch.value     = '';
       e.filterPlatform.value   = '';
       e.filterStatus.value     = '';
       e.filterCompliance.value = '';
       e.filterGroup.value      = '';
+      e.filterTag.value        = '';
       renderMcTable();
     });
+
+    loadMcTagCatalog();
 
     e.tableHeaders.forEach((th) => {
       th.addEventListener('click', () => {
@@ -867,6 +874,7 @@
     // Column and view management for MobiControl
     const mcColumns = [
       { key: 'name', label: 'Name' },
+      { key: 'tags', label: 'Tags' },
       { key: 'platform', label: 'Platform' },
       { key: 'model', label: 'Model' },
       { key: 'group', label: 'Group' },
@@ -882,9 +890,10 @@
     const mcCsvBtn = document.getElementById('mc-csv-btn');
     if (mcCsvBtn) {
       mcCsvBtn.addEventListener('click', () => {
-        const headers = ['Name', 'Platform', 'Model', 'Group', 'Status', 'OS Version', 'Firmware', 'Last Check-in', 'User', 'Compliance', 'Serial', 'IP'];
+        const headers = ['Name', 'Tags', 'Platform', 'Model', 'Group', 'Status', 'OS Version', 'Firmware', 'Last Check-in', 'User', 'Compliance', 'Serial', 'IP'];
         const rows = mc.devices.map((d) => [
           d.name || '',
+          (d.tags || []).map((t) => getTagDef(t).label).join('; '),
           d.platform || '',
           d.model || '',
           d.group || '',
@@ -910,6 +919,7 @@
           status: mc.el.filterStatus.value,
           compliance: mc.el.filterCompliance.value,
           group: mc.el.filterGroup.value,
+          tag: mc.el.filterTag.value,
           sortKey: mc.sort.key,
           sortDir: mc.sort.dir,
           hiddenCols: [...viewStates.mobicontrol.hidden],
@@ -926,12 +936,144 @@
     refreshMc();
   }
 
+  // ─── Device status tags (fixed catalog, applied/removed per device) ────────
+
+  function getTagDef(key) {
+    return mc.tagCatalog.find((t) => t.key === key) || { key, label: key, color: '#64748b' };
+  }
+
+  async function loadMcTagCatalog() {
+    try {
+      const res  = await fetch('/api/mc/tags');
+      const data = await res.json();
+      mc.tagCatalog = data.tags || [];
+    } catch (e) {
+      mc.tagCatalog = [];
+    }
+    if (mc.el.filterTag) {
+      const current = mc.el.filterTag.value;
+      mc.el.filterTag.innerHTML = '<option value="">All Tags</option>' +
+        mc.tagCatalog.map((t) => `<option value="${esc(t.key)}">${esc(t.label)}</option>`).join('');
+      mc.el.filterTag.value = current;
+    }
+  }
+
+  function buildMcTagChipsReadonly(tags) {
+    if (!tags || !tags.length) return '<span class="cell-na">—</span>';
+    return `<div class="mc-status-tag-list">${tags.map((key) => {
+      const def = getTagDef(key);
+      return `<span class="mc-status-tag" style="background:${def.color}22;color:${def.color};border-color:${def.color}55">${esc(def.label)}</span>`;
+    }).join('')}</div>`;
+  }
+
+  async function fetchMcDeviceTags(deviceId) {
+    try {
+      const res  = await fetch(`/api/mc/devices/${encodeURIComponent(deviceId)}/tags`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      mc.tagsCache[deviceId] = { status: 'loaded', tags: data.tags || [] };
+    } catch (e) {
+      mc.tagsCache[deviceId] = { status: 'error', error: e.message };
+    }
+    if (mc.expandedId === deviceId) renderMcTable();
+    if (deviceDetailModal.deviceId === deviceId) renderDeviceDetailModalBody();
+  }
+
+  function setDeviceTagsLocally(deviceId, tagRows) {
+    const device = mc.devices.find((d) => d.id === deviceId);
+    if (device) device.tags = tagRows.map((t) => t.tag);
+  }
+
+  async function addMcDeviceTag(deviceId, deviceName, tag, selectEl) {
+    const taggedBy = getTechName();
+    if (!taggedBy) { selectEl.value = ''; return; }
+    selectEl.disabled = true;
+    try {
+      const res  = await fetch(`/api/mc/devices/${encodeURIComponent(deviceId)}/tags`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tag, taggedBy, deviceName }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      mc.tagsCache[deviceId] = { status: 'loaded', tags: data.tags || [] };
+      setDeviceTagsLocally(deviceId, data.tags || []);
+      renderMcTable();
+      if (deviceDetailModal.deviceId === deviceId) renderDeviceDetailModalBody();
+    } catch (e) {
+      alert('Could not add tag: ' + e.message);
+      selectEl.disabled = false;
+    }
+  }
+
+  async function removeMcDeviceTag(deviceId, deviceName, tag, btn) {
+    btn.disabled = true;
+    try {
+      const res  = await fetch(`/api/mc/devices/${encodeURIComponent(deviceId)}/tags/${encodeURIComponent(tag)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      mc.tagsCache[deviceId] = { status: 'loaded', tags: data.tags || [] };
+      setDeviceTagsLocally(deviceId, data.tags || []);
+      renderMcTable();
+      if (deviceDetailModal.deviceId === deviceId) renderDeviceDetailModalBody();
+    } catch (e) {
+      alert('Could not remove tag: ' + e.message);
+      btn.disabled = false;
+    }
+  }
+
+  function buildMcTagsSection(deviceId, deviceName) {
+    const entry = mc.tagsCache[deviceId] || { status: 'loading' };
+    let chipsHtml;
+    let currentKeys = [];
+    if (entry.status === 'loading') {
+      chipsHtml = '<span class="cell-na">Loading tags&hellip;</span>';
+    } else if (entry.status === 'error') {
+      chipsHtml = `<span class="cell-na">Failed to load tags: ${esc(entry.error)}</span>`;
+    } else {
+      currentKeys = entry.tags.map((t) => t.tag);
+      chipsHtml = entry.tags.length
+        ? `<div class="mc-status-tag-list">${entry.tags.map((t) => {
+            const def = getTagDef(t.tag);
+            return `<span class="mc-status-tag" style="background:${def.color}22;color:${def.color};border-color:${def.color}55">${esc(def.label)}<button type="button" class="mc-status-tag-remove" data-remove-tag="${esc(t.tag)}" aria-label="Remove ${esc(def.label)} tag">✕</button></span>`;
+          }).join('')}</div>`
+        : '<span class="cell-na">No tags on this device.</span>';
+    }
+
+    const available = mc.tagCatalog.filter((t) => !currentKeys.includes(t.key));
+    const addControl = entry.status === 'loaded'
+      ? `<select class="device-tag-add-select" ${!available.length ? 'disabled' : ''}>
+           <option value="">${available.length ? '+ Add tag…' : 'All tags applied'}</option>
+           ${available.map((t) => `<option value="${esc(t.key)}">${esc(t.label)}</option>`).join('')}
+         </select>`
+      : '';
+
+    return `
+      <h4>Tags</h4>
+      <div class="device-tags-section">
+        ${chipsHtml}
+        ${addControl}
+      </div>`;
+  }
+
+  function wireMcTagsControls(container, deviceId, deviceName) {
+    const select = container.querySelector('.device-tag-add-select');
+    if (select) {
+      select.addEventListener('change', () => {
+        if (select.value) addMcDeviceTag(deviceId, deviceName, select.value, select);
+      });
+    }
+    container.querySelectorAll('[data-remove-tag]').forEach((btn) => {
+      btn.addEventListener('click', () => removeMcDeviceTag(deviceId, deviceName, btn.dataset.removeTag, btn));
+    });
+  }
+
   function renderMcViewsMenu() {
-    const list = document.getElementById('mc-views-list');
+    const list = document.getElementById('mobicontrol-views-list');
     if (!list) return;
 
     const activeView = viewStates.mobicontrol.views.find((v) => String(v.id) === viewStates.mobicontrol.activeId);
-    const btn = document.getElementById('mc-views-btn');
+    const btn = document.getElementById('mobicontrol-views-btn');
     if (btn) {
       btn.innerHTML = activeView
         ? `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:4px;vertical-align:middle;"></span>View: ${esc(activeView.name)} <span class="tab-chevron">▾</span>`
@@ -964,11 +1106,13 @@
         mc.el.filterStatus.value = '';
         mc.el.filterCompliance.value = '';
         mc.el.filterGroup.value = '';
+        mc.el.filterTag.value = '';
         viewStates.mobicontrol.hidden.clear();
         mc.sort = { key: null, dir: 'asc' };
         viewStates.mobicontrol.activeId = null;
         renderColumnsDropdown('mobicontrol', [
           { key: 'name', label: 'Name' },
+          { key: 'tags', label: 'Tags' },
           { key: 'platform', label: 'Platform' },
           { key: 'model', label: 'Model' },
           { key: 'group', label: 'Group' },
@@ -981,7 +1125,7 @@
         ], viewStates.mobicontrol.hidden);
         renderMcViewsMenu();
         renderMcTable();
-        document.getElementById('mc-views-dropdown').classList.add('hidden');
+        document.getElementById('mobicontrol-views-dropdown').classList.add('hidden');
       });
     }
 
@@ -994,11 +1138,13 @@
         mc.el.filterStatus.value = view.config.status || '';
         mc.el.filterCompliance.value = view.config.compliance || '';
         mc.el.filterGroup.value = view.config.group || '';
+        mc.el.filterTag.value = view.config.tag || '';
         viewStates.mobicontrol.hidden = new Set(view.config.hiddenCols || []);
         mc.sort = { key: view.config.sortKey || null, dir: view.config.sortDir || 'asc' };
         viewStates.mobicontrol.activeId = String(view.id);
         renderColumnsDropdown('mobicontrol', [
           { key: 'name', label: 'Name' },
+          { key: 'tags', label: 'Tags' },
           { key: 'platform', label: 'Platform' },
           { key: 'model', label: 'Model' },
           { key: 'group', label: 'Group' },
@@ -1012,7 +1158,7 @@
         updateMcSortHeaders();
         renderMcViewsMenu();
         renderMcTable();
-        document.getElementById('mc-views-dropdown').classList.add('hidden');
+        document.getElementById('mobicontrol-views-dropdown').classList.add('hidden');
       });
     });
 
@@ -1126,6 +1272,7 @@
     const status     = mc.el.filterStatus.value;
     const compliance = mc.el.filterCompliance.value;
     const group      = mc.el.filterGroup.value;
+    const tag        = mc.el.filterTag.value;
 
     return devices.filter((d) => {
       if (q && ![d.name, d.model, d.serial, d.userName, d.ip].join(' ').toLowerCase().includes(q)) return false;
@@ -1133,6 +1280,7 @@
       if (status && d.status !== status) return false;
       if (compliance && d.compliance !== compliance) return false;
       if (group && d.group !== group) return false;
+      if (tag && !(d.tags || []).includes(tag)) return false;
       return true;
     });
   }
@@ -1192,6 +1340,7 @@
     const mcColumns = [
       { key: 'compare', label: 'Compare' },
       { key: 'name', label: 'Name' },
+      { key: 'tags', label: 'Tags' },
       { key: 'platform', label: 'Platform' },
       { key: 'model', label: 'Model' },
       { key: 'group', label: 'Group' },
@@ -1230,6 +1379,10 @@
     if (!mc.notesCache[deviceId]) {
       mc.notesCache[deviceId] = { status: 'loading' };
       fetchMcDeviceNotes(deviceId);
+    }
+    if (!mc.tagsCache[deviceId]) {
+      mc.tagsCache[deviceId] = { status: 'loading' };
+      fetchMcDeviceTags(deviceId);
     }
     renderMcTable();
   }
@@ -1377,6 +1530,7 @@
     tr.innerHTML = [
       `<td><input type="checkbox" class="mc-compare-checkbox" data-device-id="${esc(d.id)}" ${isChecked ? 'checked' : ''} ${checkboxDisabled ? 'disabled' : ''} aria-label="Select ${esc(d.name)} for comparison" /></td>`,
       `<td><span class="cell-name">${esc(d.name) || '<span class="cell-na">—</span>'}</span></td>`,
+      `<td class="cell-tags">${buildMcTagChipsReadonly(d.tags)}</td>`,
       `<td>${buildPlatformBadge(d.platform)}</td>`,
       `<td><span class="cell-model" title="${esc(d.model)}">${esc(d.model) || '<span class="cell-na">—</span>'}</span></td>`,
       `<td class="cell-group">${d.groupPath && d.groupPath !== d.group
@@ -1454,6 +1608,7 @@
         ${securitySection}
         ${buildMcProfilesSection(data.profiles)}
         ${attrsSection}
+        ${buildMcTagsSection(deviceId, deviceName)}
         ${buildMcNotesSection(deviceId, deviceName)}
         <h4>All Fields</h4>
         <pre class="mcapp-schema">${highlightJson(detail)}</pre>
@@ -1469,14 +1624,14 @@
 
     let inner;
     if (entry.status === 'loading') {
-      inner = `<span class="cell-na">Loading device detail&hellip;</span>${buildMcNotesSection(deviceId, deviceName)}`;
+      inner = `<span class="cell-na">Loading device detail&hellip;</span>${buildMcTagsSection(deviceId, deviceName)}${buildMcNotesSection(deviceId, deviceName)}`;
     } else if (entry.status === 'error') {
-      inner = `<span class="cell-na">Failed to load detail: ${esc(entry.error)}</span>${buildMcNotesSection(deviceId, deviceName)}`;
+      inner = `<span class="cell-na">Failed to load detail: ${esc(entry.error)}</span>${buildMcTagsSection(deviceId, deviceName)}${buildMcNotesSection(deviceId, deviceName)}`;
     } else {
       inner = buildDeviceDetailContent(deviceId, deviceName, entry.data);
     }
 
-    tr.innerHTML = `<td colspan="11">${inner}</td>`;
+    tr.innerHTML = `<td colspan="12">${inner}</td>`;
 
     const addBtn = tr.querySelector('.device-note-add-btn');
     if (addBtn) {
@@ -1485,6 +1640,7 @@
         submitMcDeviceNote(deviceId, deviceName, textarea.value, addBtn);
       });
     }
+    wireMcTagsControls(tr, deviceId, deviceName);
 
     return tr;
   }
@@ -2924,6 +3080,10 @@
       mc.notesCache[deviceId] = { status: 'loading' };
       fetchMcDeviceNotes(deviceId);
     }
+    if (!mc.tagsCache[deviceId]) {
+      mc.tagsCache[deviceId] = { status: 'loading' };
+      fetchMcDeviceTags(deviceId);
+    }
     renderDeviceDetailModalBody();
   }
 
@@ -2934,9 +3094,9 @@
     const entry = mc.detailCache[deviceId] || { status: 'loading' };
     let inner;
     if (entry.status === 'loading') {
-      inner = `<span class="cell-na">Loading device detail&hellip;</span>${buildMcNotesSection(deviceId, deviceName)}`;
+      inner = `<span class="cell-na">Loading device detail&hellip;</span>${buildMcTagsSection(deviceId, deviceName)}${buildMcNotesSection(deviceId, deviceName)}`;
     } else if (entry.status === 'error') {
-      inner = `<span class="cell-na">Failed to load detail: ${esc(entry.error)}</span>${buildMcNotesSection(deviceId, deviceName)}`;
+      inner = `<span class="cell-na">Failed to load detail: ${esc(entry.error)}</span>${buildMcTagsSection(deviceId, deviceName)}${buildMcNotesSection(deviceId, deviceName)}`;
     } else {
       inner = buildDeviceDetailContent(deviceId, deviceName, entry.data);
     }
@@ -2948,6 +3108,7 @@
         submitMcDeviceNote(deviceId, deviceName, textarea.value, addBtn);
       });
     }
+    wireMcTagsControls(e.body, deviceId, deviceName);
   }
 
   // ─── MobiControl Profiles tab ────────────────────────────────────────────────
@@ -4156,11 +4317,11 @@
   }
 
   function renderPortalViewsMenu() {
-    const list = document.getElementById('portal-views-list');
+    const list = document.getElementById('portals-views-list');
     if (!list) return;
 
     const activeView = viewStates.portals.views.find((v) => String(v.id) === viewStates.portals.activeId);
-    const btn = document.getElementById('portal-views-btn');
+    const btn = document.getElementById('portals-views-btn');
     if (btn) {
       btn.innerHTML = activeView
         ? `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:4px;vertical-align:middle;"></span>View: ${esc(activeView.name)} <span class="tab-chevron">▾</span>`
@@ -4203,7 +4364,7 @@
         ], viewStates.portals.hidden);
         renderPortalViewsMenu();
         renderPortalsTable(portalsTab.portals);
-        document.getElementById('portal-views-dropdown').classList.add('hidden');
+        document.getElementById('portals-views-dropdown').classList.add('hidden');
       });
     }
 
@@ -4226,7 +4387,7 @@
         ], viewStates.portals.hidden);
         renderPortalViewsMenu();
         renderPortalsTable(portalsTab.portals);
-        document.getElementById('portal-views-dropdown').classList.add('hidden');
+        document.getElementById('portals-views-dropdown').classList.add('hidden');
       });
     });
 
