@@ -79,15 +79,10 @@
           <span class="tab-dropdown-item-dot"></span>
           Advanced Settings
         </button>
-        <button class="tab-dropdown-item" data-tab="mcapps" role="menuitem menuitemradio"
-                aria-controls="tab-mcapps">
+        <button class="tab-dropdown-item" data-tab="appmgmt" role="menuitem menuitemradio"
+                aria-controls="tab-mcapps tab-apppolicies">
           <span class="tab-dropdown-item-dot"></span>
-          Apps
-        </button>
-        <button class="tab-dropdown-item" data-tab="apppolicies" role="menuitem menuitemradio"
-                aria-controls="tab-apppolicies">
-          <span class="tab-dropdown-item-dot"></span>
-          App Policies
+          App Management
         </button>
         <button class="tab-dropdown-item" data-tab="profiles" role="menuitem menuitemradio"
                 aria-controls="tab-profiles">
@@ -411,6 +406,10 @@
 
     <!-- ═══ MOBICONTROL APPS TAB ═══════════════════════════════════════════════ -->
     <div id="tab-mcapps" class="tab-content" role="tabpanel">
+      <div class="appmgmt-toggle" role="group" aria-label="App Management view">
+        <button type="button" class="btn btn--sm appmgmt-toggle-btn appmgmt-toggle-btn--active" data-appmgmt-view="mcapps" aria-pressed="true">By App</button>
+        <button type="button" class="btn btn--sm appmgmt-toggle-btn" data-appmgmt-view="apppolicies" aria-pressed="false">By Policy</button>
+      </div>
 
       <div id="mcapps-error-banner" class="error-banner hidden">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -600,6 +599,10 @@
 
     <!-- ═══ APP POLICIES TAB ════════════════════════════════════════════════ -->
     <div id="tab-apppolicies" class="tab-content" role="tabpanel">
+      <div class="appmgmt-toggle" role="group" aria-label="App Management view">
+        <button type="button" class="btn btn--sm appmgmt-toggle-btn" data-appmgmt-view="mcapps" aria-pressed="false">By App</button>
+        <button type="button" class="btn btn--sm appmgmt-toggle-btn appmgmt-toggle-btn--active" data-appmgmt-view="apppolicies" aria-pressed="true">By Policy</button>
+      </div>
       <div id="apppolicies-error-banner" class="error-banner hidden">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <circle cx="8" cy="8" r="7" stroke="#c0392b" stroke-width="1.5"/>

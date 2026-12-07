@@ -18,9 +18,9 @@
     connect:      'Printer Monitoring Dashboard',
     mobicontrol:  'MDM Device Dashboard',
     advsettings:  'Group Advanced Settings',
-    mcapps:       'Enterprise App Catalog',
+    mcapps:       'App Management — By App',
     profiles:     'Profile Detail',
-    apppolicies:  'App Policy Detail',
+    apppolicies:  'App Management — By Policy',
     ping:         'RFID Reader Status',
     portals:      'Portal Availability Monitor',
     reporting:    'Device Reports',
@@ -30,7 +30,15 @@
 
   const MOBICONTROL_GROUP_TABS = ['mobicontrol', 'advsettings', 'mcapps', 'profiles', 'apppolicies', 'reporting'];
 
+  // "App Management" is one nav entry over two views (By App = mcapps, By Policy =
+  // apppolicies). Both keep their own tab ids so views, saved views and header
+  // state work unchanged; the nav entry just reopens whichever was used last.
+  const APPMGMT_VIEWS = ['mcapps', 'apppolicies'];
+  let lastAppMgmtView = 'mcapps';
+
   function switchTab(name) {
+    if (name === 'appmgmt') name = lastAppMgmtView;
+    if (APPMGMT_VIEWS.includes(name)) lastAppMgmtView = name;
     activeTab = name;
 
     document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
@@ -40,7 +48,8 @@
     });
 
     document.querySelectorAll('.tab-dropdown-item').forEach((item) => {
-      item.classList.toggle('tab-dropdown-item--active', item.dataset.tab === name);
+      const isActive = item.dataset.tab === name || (item.dataset.tab === 'appmgmt' && APPMGMT_VIEWS.includes(name));
+      item.classList.toggle('tab-dropdown-item--active', isActive);
     });
     const groupBtn = document.getElementById('mobicontrol-group-btn');
     if (groupBtn) groupBtn.classList.toggle('tab-btn--active', MOBICONTROL_GROUP_TABS.includes(name));
@@ -1879,16 +1888,20 @@
     if (mcappsCsvBtn) {
       mcappsCsvBtn.addEventListener('click', () => {
         const headers = ['App Name', 'Platform', 'Version', 'Author', 'Package ID', 'Origin', 'Permissions', 'Status'];
-        const rows = mcApps.map((a) => [
-          a.AppName || '',
-          a.platform || '',
-          a.AppVersion || '',
-          a.AppAuthor || '',
-          a.AppPackageId || '',
-          a.AppOriginType || '',
-          (a._permsCount || 0),
-          a._active ? 'Active' : 'Inactive',
-        ]);
+        // Same lookups the table/sort use — _permsCount/_active are only sort keys, not fields on the app.
+        const rows = mcApps.map((a) => {
+          const st = mcAppActiveStatus[a.ReferenceId || a.AppPackageId || ''];
+          return [
+            a.AppName || '',
+            a.platform || '',
+            a.AppVersion || '',
+            a.AppAuthor || '',
+            a.AppPackageId || '',
+            mcAppOriginLabel(a),
+            mcAppPermissions(a).length,
+            !mcAppActiveStatusLoaded ? 'Checking' : (st && st.active ? 'Active' : 'Inactive'),
+          ];
+        });
         downloadCsvData('mobicontrol-apps.csv', headers, rows);
       });
     }
@@ -2091,9 +2104,39 @@
     }
   }
 
+  let mcAppsLoadPromise = null;
   async function loadMcAppsIfNeeded() {
     if (mcAppsLoaded) return;
-    await fetchMcApps();
+    // Share an in-flight load so a cross-link can await the same fetch switchTab started.
+    if (!mcAppsLoadPromise) mcAppsLoadPromise = fetchMcApps().finally(() => { mcAppsLoadPromise = null; });
+    await mcAppsLoadPromise;
+  }
+
+  // ─── App Management cross-links (By App <-> By Policy) ───────────────────────
+
+  async function openAppPolicy(referenceId, nameHint, familyHint) {
+    if (!appPoliciesTab.loaded) await fetchAppPoliciesList();
+    const policy = appPoliciesTab.all.find((p) => p.ReferenceId === referenceId);
+    navigateToAppPolicy(referenceId, policy ? policy.Name : nameHint, policy ? policy.Family : familyHint);
+  }
+
+  // Apple enterprise apps carry the itms-services URL as AppPackageId in the catalog
+  // but the bundle id in policy app lists, so match on ReferenceId first.
+  async function openAppFromPolicy(referenceId, packageId) {
+    switchTab('mcapps');
+    await loadMcAppsIfNeeded();
+    const match = (referenceId && mcApps.find((a) => a.ReferenceId === referenceId))
+      || mcApps.find((a) => a.AppPackageId === packageId || a.StrongId === packageId);
+    document.getElementById('mcapps-search').value = match ? (match.AppPackageId || match.AppName || '') : (packageId || '');
+    document.getElementById('mcapps-source-filter').value = '';
+    mcAppsExpandedId = match ? (match.ReferenceId || match.AppPackageId) : null;
+    renderMcAppsTable(mcApps);
+  }
+
+  // The server caches app-management reads for a few minutes (shared by the Apps
+  // and App Policies tabs); explicit Refresh clicks clear it so they get live data.
+  async function clearMcAppsCache() {
+    try { await fetch('/api/mc/apps/cache/clear', { method: 'POST' }); } catch (_) { /* still refetch below */ }
   }
 
   async function fetchMcApps() {
@@ -2231,9 +2274,10 @@
     });
 
     body.querySelectorAll('[data-applied-to-action]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
+      btn.addEventListener('click', async (e) => {
         e.stopPropagation();
         const appId = btn.dataset.appliedToAction;
+        if (btn.hasAttribute('data-applied-to-refresh')) await clearMcAppsCache();
         fetchMcAppliedTo(appId, apps);
       });
     });
@@ -2292,10 +2336,10 @@
       });
     });
 
-    body.querySelectorAll('.mcapp-log-btn').forEach((btn) => {
+    body.querySelectorAll('.open-policy-btn').forEach((btn) => {
       btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        openMcAppLogsModal(btn.dataset.logApp, btn.dataset.logDevice, btn.dataset.logRule);
+        e.stopPropagation(); // also keeps the Applied To policy header from toggling
+        openAppPolicy(btn.dataset.policyRef, btn.dataset.policyName, btn.dataset.policyFamily);
       });
     });
 
@@ -2347,7 +2391,7 @@
     const app = mcApps.find((a) => (a.ReferenceId || a.AppPackageId) === appId);
     let endpoint;
     if (app && app._source === 'GooglePlayStore') endpoint = `/api/mc/apps/googleplay/${encodeURIComponent(appId)}/applied-to`;
-    else if (app && app.platform === 'ios') endpoint = `/api/mc/apps/apple/${encodeURIComponent(appId)}/applied-to`;
+    else if (app && (app.platform === 'ios' || app.platform === 'macos')) endpoint = `/api/mc/apps/apple/${encodeURIComponent(appId)}/applied-to`;
     else endpoint = `/api/mc/apps/enterprise/${encodeURIComponent(appId)}/applied-to`;
 
     try {
@@ -2373,7 +2417,7 @@
     if (!app) return null;
     if (app._source === 'GooglePlayStore') return `/api/mc/apps/googleplay/${encodeURIComponent(app.AppPackageId)}/configs`;
     if (app._source === 'Enterprise' && app.platform === 'android') return `/api/mc/apps/enterprise/${encodeURIComponent(app.ReferenceId)}/configs`;
-    if ((app._source === 'AppleAppStore' || app._source === 'Enterprise') && app.platform === 'ios') return `/api/mc/apps/apple/${encodeURIComponent(app.ReferenceId)}/configs`;
+    if ((app._source === 'AppleAppStore' || app._source === 'Enterprise') && (app.platform === 'ios' || app.platform === 'macos')) return `/api/mc/apps/apple/${encodeURIComponent(app.ReferenceId)}/configs`;
     return null;
   }
 
@@ -2417,6 +2461,7 @@
     if (!configs.length) {
       return '<span class="cell-na">No policy currently includes this app</span>';
     }
+    const famHint = mcAppPolicyFamily(appId);
 
     return configs.map((c, i) => {
       let parsed = null;
@@ -2435,6 +2480,7 @@
           <div class="detail-profile-header">
             <strong>${esc(c.policyName)}</strong>
             <span class="badge${c.policyStatus === 'Assigned' ? ' badge--online' : ' badge--compliance-unknown'}">${esc(c.policyStatus)}</span>
+            <button type="button" class="btn btn--sm open-policy-btn" data-policy-ref="${esc(c.policyReferenceId)}" data-policy-name="${esc(c.policyName)}" data-policy-family="${famHint}">Open Policy &rarr;</button>
             <button type="button" class="btn btn--sm view-policy-log-btn" data-policy-ref="${esc(c.policyReferenceId)}" data-policy-name="${esc(c.policyName)}">View Full Policy Log</button>
             ${parsed !== null ? `<button type="button" class="btn btn--sm view-app-policy-config-btn" data-app-id="${esc(appId)}" data-config-index="${i}">Fullscreen / Export</button>` : ''}
           </div>
@@ -2446,11 +2492,165 @@
     }).join('');
   }
 
+  // Policy family for an app's policies — only a fallback for openAppPolicy if the
+  // policy isn't in the loaded policy list.
+  function mcAppPolicyFamily(appId) {
+    const app = mcApps.find((a) => (a.ReferenceId || a.AppPackageId) === appId);
+    return app && app.platform === 'android' ? 'Android' : 'Apple';
+  }
+
   // Devices explicitly targeted by group (respecting subgroups) — cross-referenced
   // against the already-loaded MobiControl device list rather than a second API call.
   function devicesForGroupPath(groupPath) {
     return mc.devices.filter((d) =>
       d.groupPath === groupPath || (d.groupPath || '').startsWith(groupPath + '\\'));
+  }
+
+  // ─── Device list (shared by By App "Applied To" and By Policy "Assigned To") ──
+  // Compact (default): one column per department — parsed from the fleet's
+  // "Department - NNN" naming — with a number chip per device (green = online).
+  // List: sortable/filterable table. Lists live inside HTML that's rebuilt as a
+  // string, so state is kept here by key and events are delegated (see
+  // initDeviceLists) — filtering/sorting redraws only that list's body.
+  let deviceListMode = 'compact'; // shared by every list, so the choice sticks
+  const deviceLists = {}; // key -> { rows, showLogs, term, sortKey, sortDir }
+  const DEVICE_NAME_RE = /^(.*?)\s*-\s*(\d+)\s*$/;
+
+  // devices: [{ id, name, logRule? , parentPath? }] — enriched from the loaded MC device list.
+  function buildDeviceList(key, devices, opts = {}) {
+    const byId = new Map(mc.devices.map((d) => [d.id, d]));
+    const rows = devices.map((d) => {
+      const full = byId.get(d.id) || {};
+      const name = full.name || d.name || d.id || '';
+      const m = name.match(DEVICE_NAME_RE);
+      return {
+        id: d.id, name,
+        dept: m ? m[1] : 'Other',
+        num: m ? m[2] : null,
+        model: full.model || '',
+        isOnline: full.isOnline === true,
+        lastCheckIn: full.lastCheckIn || null,
+        battery: full.battery ?? null,
+        parentPath: d.parentPath || '',
+        logApp: opts.logApp || null,
+        logRule: d.logRule || null,
+      };
+    });
+    const prev = deviceLists[key] || {};
+    deviceLists[key] = {
+      rows, showLogs: !!opts.logApp,
+      term: prev.term || '', sortKey: prev.sortKey || 'name', sortDir: prev.sortDir || 'asc',
+    };
+    if (!rows.length) return '<span class="cell-na">No matching devices currently in our device list</span>';
+    const online = rows.filter((r) => r.isOnline).length;
+    return `
+      <div class="devlist" data-devlist-key="${esc(key)}">
+        <div class="devlist-bar">
+          <span class="cell-na">${rows.length} device${rows.length === 1 ? '' : 's'} · ${online} online</span>
+          <input type="search" class="devlist-search" placeholder="Filter devices&hellip;" value="${esc(deviceLists[key].term)}" />
+          <div class="appmgmt-toggle" role="group" aria-label="Device list layout">
+            <button type="button" class="btn btn--sm appmgmt-toggle-btn${deviceListMode === 'compact' ? ' appmgmt-toggle-btn--active' : ''}" data-devlist-mode="compact">Compact</button>
+            <button type="button" class="btn btn--sm appmgmt-toggle-btn${deviceListMode === 'list' ? ' appmgmt-toggle-btn--active' : ''}" data-devlist-mode="list">List</button>
+          </div>
+        </div>
+        <div class="devlist-body">${buildDeviceListBody(key)}</div>
+      </div>`;
+  }
+
+  function buildDeviceListBody(key) {
+    const st = deviceLists[key];
+    const term = st.term.trim().toLowerCase();
+    const rows = term
+      ? st.rows.filter((r) => `${r.name} ${r.dept} ${r.model}`.toLowerCase().includes(term))
+      : st.rows;
+    if (!rows.length) return '<span class="cell-na">No devices match this filter</span>';
+    const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true });
+    const chipTitle = (r) => [r.name, r.model, r.isOnline ? 'Online' : 'Offline',
+      r.lastCheckIn ? `last check-in ${new Date(r.lastCheckIn).toLocaleString()}` : null].filter(Boolean).join(' · ');
+
+    if (deviceListMode === 'compact') {
+      const depts = new Map();
+      rows.forEach((r) => { if (!depts.has(r.dept)) depts.set(r.dept, []); depts.get(r.dept).push(r); });
+      // Biggest departments first; "Other" (names that don't follow the pattern) always last.
+      const ordered = [...depts.entries()].sort((a, b) =>
+        (a[0] === 'Other') - (b[0] === 'Other') || b[1].length - a[1].length || a[0].localeCompare(b[0]));
+      return `<div class="devlist-depts">${ordered.map(([dept, list]) => `
+        <div class="devlist-dept">
+          <div class="devlist-dept-head"><strong>${esc(dept)}</strong>
+            <span class="cell-na">${list.length} · ${list.filter((r) => r.isOnline).length} online</span></div>
+          <div class="devlist-chips">${list.slice().sort(byName).map((r) => `
+            <button type="button" class="devchip${r.isOnline ? ' devchip--on' : ''}" data-devchip-id="${esc(r.id)}" data-devchip-name="${esc(r.name)}"
+              title="${esc(chipTitle(r))}">${esc(r.num || r.name)}</button>`).join('')}</div>
+        </div>`).join('')}</div>`;
+    }
+
+    const cmp = {
+      name: byName,
+      dept: (a, b) => a.dept.localeCompare(b.dept) || byName(a, b),
+      model: (a, b) => a.model.localeCompare(b.model) || byName(a, b),
+      online: (a, b) => (b.isOnline - a.isOnline) || byName(a, b),
+      lastCheckIn: (a, b) => (new Date(b.lastCheckIn || 0) - new Date(a.lastCheckIn || 0)),
+      battery: (a, b) => (parseFloat(b.battery ?? -1) - parseFloat(a.battery ?? -1)),
+    }[st.sortKey] || byName;
+    const sorted = rows.slice().sort(cmp);
+    if (st.sortDir === 'desc') sorted.reverse();
+    const th = (k, label) => `<th class="sortable${st.sortKey === k ? (st.sortDir === 'asc' ? ' sort-asc' : ' sort-desc') : ''}" data-devlist-sort="${k}">${label} <span class="sort-icon">${st.sortKey === k ? (st.sortDir === 'asc' ? '↑' : '↓') : '↕'}</span></th>`;
+    return `
+      <table class="printer-table devlist-table">
+        <thead><tr>${th('name', 'Name')}${th('dept', 'Department')}${th('model', 'Model')}${th('online', 'Online')}${th('lastCheckIn', 'Last Check-in')}${th('battery', 'Battery')}${st.showLogs ? '<th>Logs</th>' : ''}</tr></thead>
+        <tbody>${sorted.map((r) => `
+          <tr>
+            <td><button type="button" class="devlist-name" data-devchip-id="${esc(r.id)}" data-devchip-name="${esc(r.name)}">${esc(r.name)}</button>
+              ${r.parentPath ? `<span class="cell-na" title="${esc(r.parentPath)}">(${esc(r.parentPath.split('\\').filter(Boolean).pop())})</span>` : ''}</td>
+            <td>${esc(r.dept)}</td>
+            <td>${esc(r.model) || '<span class="cell-na">—</span>'}</td>
+            <td>${buildStatusBadge(r.isOnline)}</td>
+            <td class="cell-lastseen">${r.lastCheckIn ? relativeTime(new Date(r.lastCheckIn)) : '<span class="cell-na">—</span>'}</td>
+            <td>${buildBatteryCell(r.battery)}</td>
+            ${st.showLogs ? `<td>${r.logRule ? `<button type="button" class="mcapp-log-btn" data-log-app="${esc(r.logApp)}" data-log-device="${esc(r.id)}" data-log-rule="${esc(r.logRule)}">View logs</button>` : ''}</td>` : ''}
+          </tr>`).join('')}</tbody>
+      </table>`;
+  }
+
+  function redrawDeviceList(container) {
+    const key = container.dataset.devlistKey;
+    if (!deviceLists[key]) return;
+    container.querySelector('.devlist-body').innerHTML = buildDeviceListBody(key);
+    container.querySelectorAll('[data-devlist-mode]').forEach((b) =>
+      b.classList.toggle('appmgmt-toggle-btn--active', b.dataset.devlistMode === deviceListMode));
+  }
+
+  function initDeviceLists() {
+    document.addEventListener('click', (e) => {
+      const container = e.target.closest('.devlist');
+      if (!container) return;
+      const modeBtn = e.target.closest('[data-devlist-mode]');
+      const sortTh  = e.target.closest('[data-devlist-sort]');
+      const chip    = e.target.closest('[data-devchip-id]');
+      const logBtn  = e.target.closest('.mcapp-log-btn');
+      if (!modeBtn && !sortTh && !chip && !logBtn) return;
+      e.stopPropagation();
+      if (modeBtn) {
+        deviceListMode = modeBtn.dataset.devlistMode;
+        document.querySelectorAll('.devlist').forEach(redrawDeviceList);
+      } else if (sortTh) {
+        const st = deviceLists[container.dataset.devlistKey];
+        const k = sortTh.dataset.devlistSort;
+        st.sortDir = st.sortKey === k && st.sortDir === 'asc' ? 'desc' : 'asc';
+        st.sortKey = k;
+        redrawDeviceList(container);
+      } else if (logBtn) {
+        openMcAppLogsModal(logBtn.dataset.logApp, logBtn.dataset.logDevice, logBtn.dataset.logRule);
+      } else {
+        openDeviceDetailModal(chip.dataset.devchipId, chip.dataset.devchipName);
+      }
+    }, true); // capture: run before row/header click handlers in the host views
+    document.addEventListener('input', (e) => {
+      if (!e.target.classList.contains('devlist-search')) return;
+      const container = e.target.closest('.devlist');
+      deviceLists[container.dataset.devlistKey].term = e.target.value;
+      redrawDeviceList(container);
+    });
   }
 
   function buildMcAppIconCell(a) {
@@ -2588,7 +2788,7 @@
         <span class="cell-na">Not currently assigned to any group or device.</span>
         <div class="mcapp-applied-footer">
           Last checked ${esc(lastUpdatedText)}
-          <button type="button" class="btn-clear" data-applied-to-action="${esc(appId)}">Refresh</button>
+          <button type="button" class="btn-clear" data-applied-to-action="${esc(appId)}" data-applied-to-refresh>Refresh</button>
         </div>`;
     }
 
@@ -2601,12 +2801,12 @@
     const policyKeyOf = (p) => p.policyReferenceId || p.policyName || 'unknown';
     groups.forEach((g) => {
       const key = policyKeyOf(g);
-      if (!byPolicy.has(key)) byPolicy.set(key, { policyName: g.policyName, groups: [], devices: [] });
+      if (!byPolicy.has(key)) byPolicy.set(key, { policyName: g.policyName, policyReferenceId: g.policyReferenceId, groups: [], devices: [] });
       byPolicy.get(key).groups.push(g);
     });
     devices.forEach((d) => {
       const key = policyKeyOf(d);
-      if (!byPolicy.has(key)) byPolicy.set(key, { policyName: d.policyName, groups: [], devices: [] });
+      if (!byPolicy.has(key)) byPolicy.set(key, { policyName: d.policyName, policyReferenceId: d.policyReferenceId, groups: [], devices: [] });
       byPolicy.get(key).devices.push(d);
     });
 
@@ -2619,31 +2819,22 @@
       const stateKey = `${appId}::${policyKey}`;
       const isExpanded = mcAppliedToPolicyExpanded[stateKey] ?? singlePolicy;
 
+      const logApp = supportsLogs ? appPackageId : null;
       const groupBlocks = entry.groups.map((g) => {
-        const groupDevices = devicesForGroupPath(g.path)
-          .slice()
-          .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-        const deviceItems = groupDevices.length
-          ? `<ul class="mcapp-perm-list">${groupDevices.map((d) => `
-              <li>${esc(d.name)}
-                ${supportsLogs ? `<button type="button" class="mcapp-log-btn" data-log-app="${esc(appPackageId)}" data-log-device="${esc(d.id)}" data-log-rule="${esc(g.policyReferenceId)}">View logs</button>` : ''}
-              </li>`).join('')}</ul>`
-          : '<span class="cell-na">No matching devices currently online in our device list</span>';
+        const groupDevices = devicesForGroupPath(g.path);
         return `
           <div class="mcapp-group-block">
             <div class="mcapp-group-path">${esc(g.path)} <span class="cell-na">(${groupDevices.length} device${groupDevices.length === 1 ? '' : 's'})</span></div>
-            ${deviceItems}
+            ${buildDeviceList(`app::${stateKey}::${g.path}`,
+              groupDevices.map((d) => ({ id: d.id, name: d.name, logRule: g.policyReferenceId })), { logApp })}
           </div>`;
       }).join('');
 
-      const sortedDevices = entry.devices.slice().sort((a, b) => (a.deviceName || '').localeCompare(b.deviceName || '', undefined, { numeric: true }));
       const individualBlock = entry.devices.length
         ? `<div class="mcapp-group-block">
             <div class="mcapp-group-path">Individually assigned devices</div>
-            <ul class="mcapp-perm-list">${sortedDevices.map((d) => `
-              <li>${esc(d.deviceName)} <span class="cell-na">(${esc(d.parentPath)})</span>
-                ${supportsLogs ? `<button type="button" class="mcapp-log-btn" data-log-app="${esc(appPackageId)}" data-log-device="${esc(d.deviceId)}" data-log-rule="${esc(d.policyReferenceId)}">View logs</button>` : ''}
-              </li>`).join('')}</ul>
+            ${buildDeviceList(`app::${stateKey}::individual`,
+              entry.devices.map((d) => ({ id: d.deviceId, name: d.deviceName, parentPath: d.parentPath, logRule: d.policyReferenceId })), { logApp })}
           </div>`
         : '';
 
@@ -2653,6 +2844,7 @@
             <span class="applied-to-chevron">${isExpanded ? '▾' : '▸'}</span>
             <strong>${esc(entry.policyName)}</strong>
             <span class="cell-na">(${entry.groups.length} group${entry.groups.length === 1 ? '' : 's'}, ${entry.devices.length} individual device${entry.devices.length === 1 ? '' : 's'}, ${totalDevices} total)</span>
+            ${entry.policyReferenceId ? `<button type="button" class="btn btn--sm open-policy-btn" style="margin-left:auto;" data-policy-ref="${esc(entry.policyReferenceId)}" data-policy-name="${esc(entry.policyName)}" data-policy-family="${mcAppPolicyFamily(appId)}">Open Policy &rarr;</button>` : ''}
           </div>
           ${isExpanded ? `<div style="margin-top:8px;">${groupBlocks}${individualBlock}</div>` : ''}
         </div>`;
@@ -2663,7 +2855,7 @@
       ${policyBlocks}
       <div class="mcapp-applied-footer">
         Last checked ${esc(lastUpdatedText)} · auto-refreshes every 15 min
-        <button type="button" class="btn-clear" data-applied-to-action="${esc(appId)}">Refresh</button>
+        <button type="button" class="btn-clear" data-applied-to-action="${esc(appId)}" data-applied-to-refresh>Refresh</button>
       </div>`;
   }
 
@@ -2845,7 +3037,7 @@
       const res  = await fetch(`/api/mc/apps/policies/${encodeURIComponent(policyReferenceId)}/logs?${params.toString()}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-      renderPolicyLogs(data.logs || []);
+      renderPolicyLogs(e.body, data.logs || []);
     } catch (err) {
       e.body.innerHTML = '';
       e.errorEl.textContent = err.message;
@@ -2853,8 +3045,8 @@
     }
   }
 
-  function renderPolicyLogs(logs) {
-    const body = policyLogsModal.el.body;
+  // Shared by the policy-log modal (By App) and the inline log on the policy detail page (By Policy).
+  function renderPolicyLogs(body, logs) {
     if (!logs.length) {
       body.innerHTML = '<div class="cell-na" style="padding:16px 0;">No log entries found for this range.</div>';
       return;
@@ -3527,7 +3719,7 @@
   function initAppPoliciesList() {
     document.getElementById('apppolicies-list-search').addEventListener('input', renderAppPoliciesList);
     document.getElementById('apppolicies-list-family-filter').addEventListener('change', renderAppPoliciesList);
-    document.getElementById('apppolicies-list-refresh').addEventListener('click', fetchAppPoliciesList);
+    document.getElementById('apppolicies-list-refresh').addEventListener('click', () => clearMcAppsCache().then(fetchAppPoliciesList));
     document.getElementById('apppolicies-back-btn').addEventListener('click', showAppPoliciesList);
 
     // Column and view management for App Policies
@@ -3842,7 +4034,8 @@
           <h4>Apps Pushed by This Policy</h4>
           ${apps.length ? `
             <ul class="mcapp-perm-list">
-              ${apps.map((a) => `<li><strong>${esc(a.name)}</strong>${a.version ? ` (v${esc(a.version)})` : ''} <span class="cell-na">— ${esc(a.packageId)} · ${esc(a.source)}</span></li>`).join('')}
+              ${apps.map((a) => `<li><strong>${esc(a.name)}</strong>${a.version ? ` (v${esc(a.version)})` : ''} <span class="cell-na">— ${esc(a.packageId)} · ${esc(a.source)}</span>
+                <button type="button" class="btn btn--sm open-app-btn" style="margin-left:6px;" data-app-ref="${esc(a.referenceId || '')}" data-app-pkg="${esc(a.packageId || '')}">View app &rarr;</button></li>`).join('')}
             </ul>` : '<span class="cell-na">No apps found for this policy</span>'}
 
           <div class="detail-profile-header" style="justify-content:flex-start;">
@@ -3853,14 +4046,14 @@
             ${groupsWithDevices.map((g) => `
               <div class="mcapp-group-block">
                 <div class="mcapp-group-path">${esc(g.path)} <span class="cell-na">(${g.devices.length} device${g.devices.length === 1 ? '' : 's'})</span></div>
-                ${g.devices.length
-                  ? `<ul class="mcapp-perm-list">${g.devices.map((d) => `<li>${esc(d.name)}</li>`).join('')}</ul>`
-                  : '<span class="cell-na">No matching devices currently in our device list</span>'}
+                ${buildDeviceList(`policy::${referenceId}::${g.path}`, g.devices.map((d) => ({ id: d.id, name: d.name })))}
               </div>`).join('')}
             ${devices.length ? `
-              <div class="detail-profile-header" style="margin:8px 0 4px;"><strong style="font-size:0.8rem;">Individually Assigned Devices</strong></div>
-              <ul class="mcapp-perm-list">${devices.slice().sort((a, b) => (a.deviceName || '').localeCompare(b.deviceName || '', undefined, { numeric: true }))
-                .map((d) => `<li>${esc(d.deviceName)} <span class="cell-na">(${esc(d.parentPath)})</span></li>`).join('')}</ul>` : ''}
+              <div class="mcapp-group-block">
+                <div class="mcapp-group-path">Individually assigned devices</div>
+                ${buildDeviceList(`policy::${referenceId}::individual`,
+                  devices.map((d) => ({ id: d.deviceId, name: d.deviceName, parentPath: d.parentPath })))}
+              </div>` : ''}
           ` : '<span class="cell-na">Not currently assigned to any group or device.</span>'}
 
           <h4>Policy Log</h4>
@@ -3890,6 +4083,9 @@
         </div>`;
 
       document.getElementById('apppolicy-log-fetch').addEventListener('click', () => fetchAppPolicyLogs(referenceId));
+      contentEl.querySelectorAll('.open-app-btn').forEach((btn) => {
+        btn.addEventListener('click', () => openAppFromPolicy(btn.dataset.appRef, btn.dataset.appPkg));
+      });
 
       const exportBtn = contentEl.querySelector('.export-policy-assignments-btn');
       if (exportBtn) exportBtn.addEventListener('click', () => downloadCsv(`${policy.Name}-assignments.csv`, exportRows));
@@ -3928,20 +4124,7 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
 
-      const logs = data.logs || [];
-      bodyEl.innerHTML = logs.length ? `
-        <table class="printer-table">
-          <thead><tr><th>Timestamp</th><th>Severity</th><th>Source</th><th>Message</th></tr></thead>
-          <tbody>
-            ${logs.map((l) => `
-              <tr>
-                <td class="cell-lastseen">${l.TimeStamp ? new Date(l.TimeStamp).toLocaleString() : '<span class="cell-na">—</span>'}</td>
-                <td>${buildEventSeverityBadge(l.EventSeverity)}</td>
-                <td>${esc(l.SourceName) || '<span class="cell-na">—</span>'}</td>
-                <td>${esc(l.Message) || '<span class="cell-na">—</span>'}</td>
-              </tr>`).join('')}
-          </tbody>
-        </table>` : '<div class="cell-na" style="padding:16px 0;">No log entries found for this range.</div>';
+      renderPolicyLogs(bodyEl, data.logs || []);
     } catch (e) {
       bodyEl.innerHTML = '';
       errorEl.textContent = e.message;
@@ -5548,6 +5731,11 @@
       });
     });
 
+    document.querySelectorAll('[data-appmgmt-view]').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.appmgmtView));
+    });
+    initDeviceLists();
+
     document.addEventListener('click', (e) => {
       if (!groupDropdown.classList.contains('hidden') && !groupDropdown.contains(e.target) && e.target !== groupBtn) {
         closeMcDropdown();
@@ -5562,6 +5750,8 @@
     elRefreshBtn.addEventListener('click', () => {
       if (activeTab === 'connect')          refreshConnect();
       else if (activeTab === 'mobicontrol') refreshMc();
+      else if (activeTab === 'mcapps')      clearMcAppsCache().then(fetchMcApps);
+      else if (activeTab === 'apppolicies') clearMcAppsCache().then(fetchAppPoliciesList);
       else if (activeTab === 'ping')        triggerPingRun();
       else if (activeTab === 'portals')     triggerPortalsRun();
     });

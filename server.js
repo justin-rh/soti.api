@@ -2090,7 +2090,11 @@ app.get('/api/mc/apps/ios-enterprise/:referenceId/icon', async (req, res) => {
 // (iOS) app management policy — so this mirrors fetchAllMcPlayStoreApps: walk
 // every "Apple" family policy's app list and dedup by StrongId (the app's
 // bundle identifier), normalizing fields to match the Android enterprise shape.
-async function fetchAllApplePolicies() {
+function fetchAllApplePolicies() {
+  return mcAppsCached('policies:apple', fetchAllApplePoliciesLive);
+}
+
+async function fetchAllApplePoliciesLive() {
   const token = await getMcToken();
   const all = [];
   const take = 200;
@@ -2114,18 +2118,29 @@ async function fetchAllApplePolicies() {
   return all;
 }
 
+// Apple policies are split by Kind: AppleIOS policies only answer on the
+// apple/iOS/... endpoint and AppleMac policies only on apple/macOS/... (the other
+// one returns 403). Returns the parsed app list, or null if it can't be read.
+// When kind is unknown (e.g. a bare policy id), try iOS first, then macOS.
+function fetchApplePolicyApps(token, referenceId, kind) {
+  const families = kind === 'AppleMac' ? ['macOS'] : kind === 'AppleIOS' ? ['iOS'] : ['iOS', 'macOS'];
+  return mcAppsCached(`apple-apps:${referenceId}:${families.join('+')}`, async () => {
+    for (const fam of families) {
+      const raw = await mcGetJsonOrNull(`/appManagement/apple/${fam}/policies/${encodeURIComponent(referenceId)}/apps`, token);
+      if (raw) return raw;
+    }
+    return null;
+  });
+}
+
 async function fetchAllMcAppleStoreApps() {
   const token = await getMcToken();
   const policies = await fetchAllApplePolicies();
   const byBundleId = new Map();
 
   for (const policy of policies) {
-    const res = await fetch(
-      `${MC_BASE_URL}/MobiControl/api/appManagement/apple/iOS/policies/${encodeURIComponent(policy.ReferenceId)}/apps`,
-      { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-    );
-    if (!res.ok) continue; // skip policies we can't read rather than failing the whole catalog
-    const raw  = await res.json();
+    const raw = await fetchApplePolicyApps(token, policy.ReferenceId, policy.Kind);
+    if (!raw) continue; // skip policies we can't read rather than failing the whole catalog
     const list = raw.AppleStoreApplications || [];
     list.forEach((entry) => {
       const meta = entry.ApplicationMetadata;
@@ -2165,12 +2180,8 @@ app.get('/api/mc/apps/apple/active-status', async (req, res) => {
     };
 
     for (const policy of candidates) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/apple/iOS/policies/${encodeURIComponent(policy.ReferenceId)}/apps`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue; // skip policies we can't read rather than failing the whole lookup
-      const raw = await appsRes.json();
+      const raw = await fetchApplePolicyApps(token, policy.ReferenceId, policy.Kind);
+      if (!raw) continue; // skip policies we can't read rather than failing the whole lookup
 
       (raw.AppleStoreApplications || []).forEach((entry) => {
         const meta = entry.ApplicationMetadata;
@@ -2235,12 +2246,8 @@ async function fetchAllMcPlayStoreApps() {
   const byPackageId = new Map();
 
   for (const policy of policies) {
-    const res = await fetch(
-      `${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(policy.ReferenceId)}/apps/googlePlayStore`,
-      { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-    );
-    if (!res.ok) continue; // skip policies we can't read rather than failing the whole catalog
-    const raw  = await res.json();
+    const raw = await fetchAndroidPolicyApps(token, policy.ReferenceId, 'googlePlayStore');
+    if (!raw) continue; // skip policies we can't read rather than failing the whole catalog
     const list = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
     list.forEach((a) => {
       if (!a.AppPackageId) return;
@@ -2280,12 +2287,8 @@ app.get('/api/mc/apps/enterprise/:appId/configs', async (req, res) => {
     const configs = [];
 
     for (const policy of policies) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(policy.ReferenceId)}/apps/enterprise`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue;
-      const raw  = await appsRes.json();
+      const raw = await fetchAndroidPolicyApps(token, policy.ReferenceId, 'enterprise');
+      if (!raw) continue;
       const list = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
       const match = list.find((a) => a.ReferenceId === appId || a.AppPackageId === appId);
       if (!match) continue;
@@ -2321,12 +2324,8 @@ app.get('/api/mc/apps/apple/:appId/applied-to', async (req, res) => {
 
     const matchedPolicies = [];
     for (const policy of policies) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/apple/iOS/policies/${encodeURIComponent(policy.ReferenceId)}/apps`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue;
-      const raw = await appsRes.json();
+      const raw = await fetchApplePolicyApps(token, policy.ReferenceId, policy.Kind);
+      if (!raw) continue;
       const storeMatch = (raw.AppleStoreApplications || []).some((entry) =>
         entry.ApplicationMetadata && entry.ApplicationMetadata.ReferenceId === appId);
       const entMatch = (raw.EnterpriseApplications || []).some((entry) =>
@@ -2337,12 +2336,8 @@ app.get('/api/mc/apps/apple/:appId/applied-to', async (req, res) => {
     const groupsMap = new Map();
     const devices = [];
     for (const policy of matchedPolicies) {
-      const asgRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/policies/${encodeURIComponent(policy.ReferenceId)}/assignment`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!asgRes.ok) continue;
-      const asg = await asgRes.json();
+      const asg = await fetchPolicyAssignment(token, policy.ReferenceId);
+      if (!asg) continue;
 
       (asg.TargetDeviceGroups || []).forEach((g) => {
         if (!g.DeviceGroupPath) return;
@@ -2399,12 +2394,8 @@ app.get('/api/mc/apps/apple/:appId/configs', async (req, res) => {
     const configs = [];
 
     for (const policy of candidates) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/apple/iOS/policies/${encodeURIComponent(policy.ReferenceId)}/apps`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue;
-      const raw = await appsRes.json();
+      const raw = await fetchApplePolicyApps(token, policy.ReferenceId, policy.Kind);
+      if (!raw) continue;
 
       const storeMatch = (raw.AppleStoreApplications || []).find((entry) =>
         entry.ApplicationMetadata && entry.ApplicationMetadata.ReferenceId === appId);
@@ -2454,12 +2445,8 @@ app.get('/api/mc/apps/googleplay/active-status', async (req, res) => {
     const statuses = {}; // appPackageId -> { active, policies: [{referenceId, name, status}] }
 
     for (const policy of policies) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(policy.ReferenceId)}/apps/googlePlayStore`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue;
-      const raw  = await appsRes.json();
+      const raw = await fetchAndroidPolicyApps(token, policy.ReferenceId, 'googlePlayStore');
+      if (!raw) continue;
       const list = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
 
       list.forEach((a) => {
@@ -2489,12 +2476,8 @@ app.get('/api/mc/apps/googleplay/:appPackageId/applied-to', async (req, res) => 
 
     const matchedPolicies = [];
     for (const policy of policies) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(policy.ReferenceId)}/apps/googlePlayStore`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue;
-      const raw  = await appsRes.json();
+      const raw = await fetchAndroidPolicyApps(token, policy.ReferenceId, 'googlePlayStore');
+      if (!raw) continue;
       const list = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
       if (list.some((a) => a.AppPackageId === appPackageId)) matchedPolicies.push(policy);
     }
@@ -2502,12 +2485,8 @@ app.get('/api/mc/apps/googleplay/:appPackageId/applied-to', async (req, res) => 
     const groupsMap = new Map();
     const devices = [];
     for (const policy of matchedPolicies) {
-      const asgRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/policies/${encodeURIComponent(policy.ReferenceId)}/assignment`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!asgRes.ok) continue;
-      const asg = await asgRes.json();
+      const asg = await fetchPolicyAssignment(token, policy.ReferenceId);
+      if (!asg) continue;
 
       (asg.TargetDeviceGroups || []).forEach((g) => {
         if (!g.DeviceGroupPath) return;
@@ -2564,12 +2543,8 @@ app.get('/api/mc/apps/googleplay/:appPackageId/configs', async (req, res) => {
     const configs = [];
 
     for (const policy of policies) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(policy.ReferenceId)}/apps/googlePlayStore`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue;
-      const raw  = await appsRes.json();
+      const raw = await fetchAndroidPolicyApps(token, policy.ReferenceId, 'googlePlayStore');
+      if (!raw) continue;
       const list = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
       const match = list.find((a) => a.AppPackageId === appPackageId);
       if (!match) continue;
@@ -2614,7 +2589,57 @@ app.get('/api/mc/apps/enterprise/:referenceId/icon', async (req, res) => {
   }
 });
 
-async function fetchAllAndroidAppPolicies() {
+// ─── App management read cache ───────────────────────────────────────────────
+// The Apps and App Policies tabs (and their per-app drill-downs) walk the same
+// policy lists, per-policy app lists and assignments over and over. Cache those
+// reads briefly; concurrent callers share one in-flight request. Errors and
+// unreadable (null) results aren't cached. Callers get a copy, so mutating a
+// result (e.g. Device Audit tagging _family) can't leak into the cache.
+const MC_APPS_CACHE_TTL_MS = 5 * 60 * 1000;
+const mcAppsCache = new Map(); // key -> { promise, expiresAt }
+
+function mcAppsCached(key, fn) {
+  let hit = mcAppsCache.get(key);
+  if (!hit || Date.now() >= hit.expiresAt) {
+    const promise = fn().then(
+      (v) => { if (v == null && mcAppsCache.get(key) === entry) mcAppsCache.delete(key); return v; },
+      (err) => { if (mcAppsCache.get(key) === entry) mcAppsCache.delete(key); throw err; },
+    );
+    const entry = { promise, expiresAt: Date.now() + MC_APPS_CACHE_TTL_MS };
+    mcAppsCache.set(key, entry);
+    hit = entry;
+  }
+  return hit.promise.then((v) => (v == null ? v : structuredClone(v)));
+}
+
+async function mcGetJsonOrNull(path, token) {
+  const res = await fetch(`${MC_BASE_URL}/MobiControl/api${path}`,
+    { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } });
+  if (!res.ok) return null;
+  return res.json(); // may itself be null (e.g. /assignment on an unassigned policy)
+}
+
+// source: 'enterprise' | 'googlePlayStore'. Returns the raw response or null if unreadable.
+function fetchAndroidPolicyApps(token, referenceId, source) {
+  return mcAppsCached(`android-apps:${referenceId}:${source}`, () =>
+    mcGetJsonOrNull(`/appManagement/android/policies/${encodeURIComponent(referenceId)}/apps/${source}`, token));
+}
+
+function fetchPolicyAssignment(token, referenceId) {
+  return mcAppsCached(`assignment:${referenceId}`, () =>
+    mcGetJsonOrNull(`/appManagement/policies/${encodeURIComponent(referenceId)}/assignment`, token));
+}
+
+app.post('/api/mc/apps/cache/clear', (req, res) => {
+  mcAppsCache.clear();
+  res.json({ ok: true });
+});
+
+function fetchAllAndroidAppPolicies() {
+  return mcAppsCached('policies:android', fetchAllAndroidAppPoliciesLive);
+}
+
+async function fetchAllAndroidAppPoliciesLive() {
   const token = await getMcToken();
   const all = [];
   const take = 200;
@@ -2653,12 +2678,8 @@ app.get('/api/mc/apps/enterprise/:appId/applied-to', async (req, res) => {
 
     const matchedPolicies = [];
     for (const policy of candidates) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(policy.ReferenceId)}/apps/enterprise`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue; // skip policies we can't read rather than failing the whole lookup
-      const raw  = await appsRes.json();
+      const raw = await fetchAndroidPolicyApps(token, policy.ReferenceId, 'enterprise');
+      if (!raw) continue; // skip policies we can't read rather than failing the whole lookup
       const list = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
       const found = list.some((a) => a.ReferenceId === appId || a.AppPackageId === appId);
       if (found) matchedPolicies.push(policy);
@@ -2667,12 +2688,8 @@ app.get('/api/mc/apps/enterprise/:appId/applied-to', async (req, res) => {
     const groupsMap = new Map(); // DeviceGroupPath -> { path, excluded }
     const devices = [];
     for (const policy of matchedPolicies) {
-      const asgRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/policies/${encodeURIComponent(policy.ReferenceId)}/assignment`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!asgRes.ok) continue;
-      const asg = await asgRes.json();
+      const asg = await fetchPolicyAssignment(token, policy.ReferenceId);
+      if (!asg) continue;
 
       (asg.TargetDeviceGroups || []).forEach((g) => {
         if (!g.DeviceGroupPath) return;
@@ -2729,12 +2746,8 @@ app.get('/api/mc/apps/enterprise/active-status', async (req, res) => {
     const statuses = {}; // appId -> { active, policies: [{referenceId, name, status}] }
 
     for (const policy of candidates) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(policy.ReferenceId)}/apps/enterprise`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue; // skip policies we can't read rather than failing the whole lookup
-      const raw  = await appsRes.json();
+      const raw = await fetchAndroidPolicyApps(token, policy.ReferenceId, 'enterprise');
+      if (!raw) continue; // skip policies we can't read rather than failing the whole lookup
       const list = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
 
       list.forEach((a) => {
@@ -2812,34 +2825,29 @@ app.get('/api/mc/apps/policies/:id/apps', async (req, res) => {
     const apps = [];
 
     if (family === 'Android') {
-      const [entRes, playRes] = await Promise.all([
-        fetch(`${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(req.params.id)}/apps/enterprise`,
-          { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }),
-        fetch(`${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(req.params.id)}/apps/googlePlayStore`,
-          { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }),
+      const [entRaw, playRaw] = await Promise.all([
+        fetchAndroidPolicyApps(token, req.params.id, 'enterprise'),
+        fetchAndroidPolicyApps(token, req.params.id, 'googlePlayStore'),
       ]);
-      if (entRes.ok) {
-        const raw = await entRes.json();
-        (Array.isArray(raw) ? raw : (raw.items || raw.data || [])).forEach((a) =>
-          apps.push({ name: a.AppName, packageId: a.AppPackageId, version: a.AppVersion, source: 'Enterprise' }));
+      if (entRaw) {
+        (Array.isArray(entRaw) ? entRaw : (entRaw.items || entRaw.data || [])).forEach((a) =>
+          apps.push({ name: a.AppName, packageId: a.AppPackageId, version: a.AppVersion, source: 'Enterprise', referenceId: a.ReferenceId }));
       }
-      if (playRes.ok) {
-        const raw = await playRes.json();
-        (Array.isArray(raw) ? raw : (raw.items || raw.data || [])).forEach((a) =>
+      if (playRaw) {
+        (Array.isArray(playRaw) ? playRaw : (playRaw.items || playRaw.data || [])).forEach((a) =>
           apps.push({ name: a.AppName, packageId: a.AppPackageId, version: a.AppVersion, source: 'GooglePlayStore' }));
       }
     } else {
-      const r = await fetch(`${MC_BASE_URL}/MobiControl/api/appManagement/apple/iOS/policies/${encodeURIComponent(req.params.id)}/apps`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } });
-      if (r.ok) {
-        const raw = await r.json();
+      const raw = await fetchApplePolicyApps(token, req.params.id);
+      if (raw) {
         (raw.AppleStoreApplications || []).forEach((entry) => {
           const meta = entry.ApplicationMetadata || {};
-          apps.push({ name: meta.Name, packageId: meta.StrongId, version: meta.Version, source: 'AppleAppStore' });
+          apps.push({ name: meta.Name, packageId: meta.StrongId, version: meta.Version, source: 'AppleAppStore', referenceId: meta.ReferenceId });
         });
         (raw.EnterpriseApplications || []).forEach((entry) => {
           const meta = entry.ApplicationMetadata || entry;
-          apps.push({ name: meta.Name, packageId: meta.StrongId || meta.ApplicationIdOrUrl, version: meta.Version, source: 'Enterprise' });
+          // macOS policy entries come back with Name: null — fall back to the bundle id.
+          apps.push({ name: meta.Name || meta.StrongId, packageId: meta.StrongId || meta.ApplicationIdOrUrl, version: meta.Version, source: 'Enterprise', referenceId: meta.ReferenceId || entry.ReferenceId });
         });
       }
     }
@@ -2859,15 +2867,8 @@ app.get('/api/mc/apps/policies/:id/applied-to', async (req, res) => {
   }
   try {
     const token = await getMcToken();
-    const asgRes = await fetch(
-      `${MC_BASE_URL}/MobiControl/api/appManagement/policies/${encodeURIComponent(req.params.id)}/assignment`,
-      { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-    );
-    if (!asgRes.ok) {
-      const text = await asgRes.text();
-      return res.status(asgRes.status).json({ error: text });
-    }
-    const asg = await asgRes.json();
+    // null = unassigned/draft policy (MC returns a JSON null body) or unreadable — show as no targets.
+    const asg = (await fetchPolicyAssignment(token, req.params.id)) || {};
     const groups = (asg.TargetDeviceGroups || []).filter((g) => !g.Excluded).map((g) => g.DeviceGroupPath);
     const devices = (asg.TargetDevices || []).filter((d) => !d.Excluded).map((d) => ({
       deviceId: d.DeviceId, deviceName: d.DeviceName || '', parentPath: d.ParentPath || '',
