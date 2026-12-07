@@ -24,11 +24,12 @@
     ping:         'RFID Reader Status',
     portals:      'Portal Availability Monitor',
     reporting:    'Device Reports',
+    zebraupdates: 'Zebra OS / LifeGuard Updates',
   };
 
   // ─── Tab switching ───────────────────────────────────────────────────────────
 
-  const MOBICONTROL_GROUP_TABS = ['mobicontrol', 'advsettings', 'mcapps', 'profiles', 'apppolicies', 'reporting'];
+  const MOBICONTROL_GROUP_TABS = ['mobicontrol', 'advsettings', 'mcapps', 'profiles', 'apppolicies', 'reporting', 'zebraupdates'];
 
   // "App Management" is one nav entry over two views (By App = mcapps, By Policy =
   // apppolicies). Both keep their own tab ids so views, saved views and header
@@ -62,6 +63,7 @@
     if (name === 'profiles' && !profilesTab.loaded) fetchProfilesList();
     if (name === 'apppolicies' && !appPoliciesTab.loaded) fetchAppPoliciesList();
     if (name === 'reporting') loadReportIfNeeded();
+    if (name === 'zebraupdates' && !zebraTab.loaded) loadZebraUpdates();
 
     if (elHeaderSubtitle) elHeaderSubtitle.textContent = TAB_SUBTITLES[name] || '';
 
@@ -91,6 +93,9 @@
     } else if (name === 'reporting') {
       elCountdown.textContent   = 'No auto-refresh';
       elLastUpdated.textContent = activeState().lastUpdatedText || 'Not loaded yet';
+    } else if (name === 'zebraupdates') {
+      elCountdown.textContent   = 'No auto-refresh';
+      elLastUpdated.textContent = zebraTab.lastUpdatedText || 'Not loaded yet';
     } else {
       const st = name === 'connect' ? connect : mc;
       elCountdown.textContent   = st.countdownValue + 's';
@@ -3305,6 +3310,505 @@
 
   // ─── MobiControl Profiles tab ────────────────────────────────────────────────
 
+  // ─── Zebra Updates tab ───────────────────────────────────────────────────────
+
+  const zebraTab = {
+    loaded: false,
+    lastUpdatedText: '',
+    state: null,
+    fleet: null,
+    baseline: '',
+    openBuild: null,
+  };
+
+  function zuEl(id) { return document.getElementById(id); }
+
+  function zuShowError(msg) {
+    zuEl('zu-error-message').textContent = msg;
+    zuEl('zu-error-banner').classList.remove('hidden');
+  }
+
+  async function zuApi(url, options) {
+    const res = await fetch(url, options);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+  }
+
+  function zuJson(method, body) {
+    return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) };
+  }
+
+  function zuVsBadge(vs) {
+    if (vs === null || vs === undefined) return '<span class="cell-na">—</span>';
+    if (vs === 0) return '<span class="badge badge--online">On target</span>';
+    if (vs < 0) return '<span class="badge badge--offline">Behind</span>';
+    return '<span class="badge badge--zu-newer">Newer</span>';
+  }
+
+  function zuShortBuild(build) {
+    return String(build || '').replace(/-STD-[A-Z]{3}-\d{2}$/, '');
+  }
+
+  function initZebraUpdates() {
+    zuEl('zu-fleet-refresh').addEventListener('click', () => loadZebraFleet(true));
+    zuEl('zu-add-btn').addEventListener('click', addZebraRelease);
+    zuEl('zu-baseline').addEventListener('change', (e) => { zebraTab.baseline = e.target.value; loadZebraState(); });
+    ['zu-dev-search'].forEach((id) => zuEl(id).addEventListener('input', renderZebraDevices));
+    ['zu-dev-status', 'zu-dev-model', 'zu-dev-view'].forEach((id) => zuEl(id).addEventListener('change', renderZebraDevices));
+    zuEl('zu-dev-expand').addEventListener('click', () => {
+      const view = zuEl('zu-dev-view').value;
+      zuFilteredDevices().forEach((d) => zuDev.expanded.add(zuGroupKey(d, view)));
+      renderZebraDevices();
+    });
+    zuEl('zu-dev-collapse').addEventListener('click', () => { zuDev.expanded.clear(); renderZebraDevices(); });
+    zuEl('zu-dev-export').addEventListener('click', exportZebraDevices);
+    zuEl('zu-build-tiles').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-zu-tile]');
+      if (!btn) return;
+      const b = zebraTab.fleet.builds[Number(btn.dataset.zuTile)];
+      const f = zuDev.buildFilter;
+      zuDev.buildFilter = f && f.build === b.build && f.model === b.model ? null : { build: b.build, model: b.model };
+      renderZebraBuildTiles();
+      renderZebraDevices();
+    });
+    zuEl('zu-dev-body').addEventListener('click', (e) => {
+      const row = e.target.closest('tr[data-zu-group]');
+      if (!row) return;
+      const g = row.dataset.zuGroup;
+      if (zuDev.expanded.has(g)) zuDev.expanded.delete(g); else zuDev.expanded.add(g);
+      renderZebraDevices();
+    });
+    document.querySelectorAll('#tab-zebraupdates th[data-zu-sort]').forEach((th) => th.addEventListener('click', () => {
+      const key = th.dataset.zuSort;
+      zuDev.sortDir = zuDev.sortKey === key ? -zuDev.sortDir : (key === 'lastCheckIn' ? -1 : 1);
+      zuDev.sortKey = key;
+      renderZebraDevices();
+    }));
+    zuEl('zu-downloads-refresh').addEventListener('click', loadZebraDownloads);
+    zuEl('zu-verify-btn').addEventListener('click', verifyZebraDownload);
+
+    zuEl('zu-releases-body').addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-zu-action]');
+      if (!btn) return;
+      const build = btn.dataset.build;
+      if (btn.dataset.zuAction === 'details') {
+        zebraTab.openBuild = zebraTab.openBuild === build ? null : build;
+        renderZebraReleases();
+        renderZebraReleaseDetail();
+      } else if (btn.dataset.zuAction === 'refresh') {
+        btn.disabled = true;
+        btn.textContent = 'Reading…';
+        try { await zuApi(`/api/zebra/releases/${encodeURIComponent(build)}/refresh`, { method: 'POST' }); await loadZebraState(); }
+        catch (err) { zuShowError(err.message); btn.disabled = false; btn.textContent = 'Re-read notes'; }
+      } else if (btn.dataset.zuAction === 'baseline') {
+        zebraTab.baseline = build;
+        await loadZebraState();
+      } else if (btn.dataset.zuAction === 'remove') {
+        if (btn.dataset.confirm !== 'yes') { btn.dataset.confirm = 'yes'; btn.textContent = 'Click again to remove'; return; }
+        try { await zuApi(`/api/zebra/releases/${encodeURIComponent(build)}`, { method: 'DELETE' }); await loadZebraState(); }
+        catch (err) { zuShowError(err.message); }
+      }
+    });
+  }
+
+  async function loadZebraUpdates() {
+    zebraTab.loaded = true;
+    zuEl('zu-error-banner').classList.add('hidden');
+    // Fleet first: it sets the target that the release comparisons use.
+    await loadZebraFleet(false);
+    await Promise.all([loadZebraState(), loadZebraDownloads()]);
+  }
+
+  async function loadZebraState() {
+    try {
+      const q = zebraTab.baseline ? `?baseline=${encodeURIComponent(zebraTab.baseline)}` : '';
+      zebraTab.state = await zuApi('/api/zebra/state' + q);
+      renderZebraSummary();
+      renderZebraBaselineOptions();
+      renderZebraReleases();
+      renderZebraReleaseDetail();
+      renderZebraConstraints();
+    } catch (err) {
+      zuShowError(err.message);
+    }
+  }
+
+  async function loadZebraFleet(force) {
+    zuEl('zu-build-tiles').innerHTML = '<span class="zu-hint">Loading builds&hellip;</span>';
+    try {
+      zebraTab.fleet = await zuApi('/api/zebra/fleet-builds' + (force ? '?refresh=1' : ''));
+      zebraTab.lastUpdatedText = new Date(zebraTab.fleet.lastUpdated).toLocaleTimeString();
+      if (activeTab === 'zebraupdates') elLastUpdated.textContent = zebraTab.lastUpdatedText;
+      const f = zuDev.buildFilter;
+      if (f && !zebraTab.fleet.builds.some((b) => b.build === f.build && b.model === f.model)) zuDev.buildFilter = null;
+      renderZebraBuildTiles();
+      const models = [...new Set(zebraTab.fleet.devices.map((d) => d.model))].sort();
+      const modelSel = zuEl('zu-dev-model');
+      const keep = modelSel.value;
+      modelSel.innerHTML = '<option value="">All models</option>' +
+        models.map((m) => `<option value="${esc(m)}"${m === keep ? ' selected' : ''}>${esc(m)}</option>`).join('');
+      renderZebraDevices();
+      renderZebraSummary();
+      renderZebraBaselineOptions();
+      if (force) await loadZebraState();
+    } catch (err) {
+      tbody.innerHTML = `<tr class="table-placeholder"><td colspan="4">${esc(err.message)}</td></tr>`;
+      zuEl('zu-dev-body').innerHTML = `<tr class="table-placeholder"><td colspan="6">${esc(err.message)}</td></tr>`;
+    }
+  }
+
+  // buildFilter: { build, model } set by clicking a build tile, or null.
+  const zuDev = { sortKey: 'name', sortDir: 1, expanded: new Set(), buildFilter: null };
+  const zuNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+  function renderZebraBuildTiles() {
+    const fleet = zebraTab.fleet;
+    const f = zuDev.buildFilter;
+    zuEl('zu-build-tiles').innerHTML = fleet.builds.map((b, i) => {
+      const active = f && f.build === b.build && f.model === b.model;
+      const tone = b.vsTarget === 0 ? 'ok' : b.vsTarget > 0 ? 'newer' : 'behind';
+      return `
+        <button type="button" class="zu-tile zu-tile--${tone}${active ? ' zu-tile--active' : ''}" data-zu-tile="${i}"
+          aria-pressed="${active ? 'true' : 'false'}" title="${active ? 'Click to clear this filter' : 'Show only these guns'}">
+          <span class="zu-tile-build">${esc(zuShortBuild(b.build)) || 'Unknown build'}</span>
+          <span class="zu-tile-meta">${esc(b.model)} · <strong>${b.total}</strong></span>
+          ${zuVsBadge(b.vsTarget)}
+        </button>`;
+    }).join('') || '<span class="zu-hint">No Zebra devices found.</span>';
+  }
+
+  // Grouping key for the grouped views.
+  function zuGroupKey(d, view) {
+    return view === 'build' ? `${zuShortBuild(d.build) || 'Unknown build'} · ${d.model}` : (d.group || '(no group)');
+  }
+
+  function zuStatusText(vs) {
+    if (vs === null || vs === undefined) return 'Unknown build';
+    return vs === 0 ? 'On target' : vs < 0 ? 'Behind' : 'Newer';
+  }
+
+  function zuFilteredDevices() {
+    const fleet = zebraTab.fleet;
+    if (!fleet) return [];
+    const term = zuEl('zu-dev-search').value.trim().toLowerCase();
+    const model = zuEl('zu-dev-model').value;
+    const status = zuEl('zu-dev-status').value;
+    const tile = zuDev.buildFilter;
+    const rows = fleet.devices.filter((d) =>
+      (!tile || (d.build === tile.build && d.model === tile.model)) &&
+      // A picked tile overrides the status filter, so On-target tiles still show their guns.
+      (tile || status === 'all' ||
+        (status === 'behind' && (d.vsTarget === null || d.vsTarget < 0)) ||
+        (status === 'ontarget' && d.vsTarget !== null && d.vsTarget >= 0)) &&
+      (!model || d.model === model) &&
+      (!term || `${d.name} ${d.groupPath} ${d.build} ${d.serial}`.toLowerCase().includes(term)));
+    const { sortKey, sortDir } = zuDev;
+    const val = (d) => {
+      if (sortKey === 'lastCheckIn') return Date.parse(d.lastCheckIn) || 0;
+      if (sortKey === 'vsTarget') return d.vsTarget === null ? -2 : d.vsTarget;
+      return d[sortKey] || '';
+    };
+    return rows.sort((a, b) => {
+      const va = val(a), vb = val(b);
+      const c = typeof va === 'number' ? va - vb : zuNameCollator.compare(va, vb);
+      return (c || zuNameCollator.compare(a.name, b.name)) * (c ? sortDir : 1);
+    });
+  }
+
+  function zuDeviceRow(d) {
+    return `
+      <tr>
+        <td>${esc(d.name)}</td>
+        <td class="cell-model">${esc(d.model)}</td>
+        <td class="cell-firmware">${esc(zuShortBuild(d.build)) || '<span class="cell-na">unknown</span>'}</td>
+        <td>${zuVsBadge(d.vsTarget)}</td>
+        <td>${esc(d.group)}</td>
+        <td class="cell-lastseen">${d.lastCheckIn ? relativeTime(new Date(d.lastCheckIn)) : '<span class="cell-na">—</span>'}</td>
+      </tr>`;
+  }
+
+  function renderZebraDevices() {
+    const fleet = zebraTab.fleet;
+    if (!fleet) return;
+    const rows = zuFilteredDevices();
+    const view = zuEl('zu-dev-view').value;
+    const grouped = view !== 'list';
+    zuEl('zu-dev-expand').classList.toggle('hidden', !grouped);
+    zuEl('zu-dev-collapse').classList.toggle('hidden', !grouped);
+    document.querySelectorAll('#tab-zebraupdates th[data-zu-sort]').forEach((th) => {
+      th.classList.toggle('zu-sorted', th.dataset.zuSort === zuDev.sortKey);
+      th.dataset.dir = zuDev.sortDir > 0 ? 'asc' : 'desc';
+    });
+    const behindTotal = fleet.devices.filter((d) => d.vsTarget === null || d.vsTarget < 0).length;
+    zuEl('zu-dev-count').textContent = `${rows.length} shown · ${behindTotal} of ${fleet.total} guns behind target`;
+    const body = zuEl('zu-dev-body');
+    if (!rows.length) {
+      body.innerHTML = `<tr class="table-placeholder"><td colspan="6">${behindTotal || zuEl('zu-dev-status').value !== 'behind' ? 'No guns match the filter.' : 'Every gun is on the target build.'}</td></tr>`;
+      return;
+    }
+    if (!grouped) { body.innerHTML = rows.map(zuDeviceRow).join(''); return; }
+    const searching = zuEl('zu-dev-search').value.trim() !== '';
+    const groups = new Map();
+    for (const d of rows) {
+      const key = zuGroupKey(d, view);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(d);
+    }
+    // Build groups follow the server's newest-first build order; departments sort by name.
+    const buildOrder = new Map(fleet.builds.map((b, i) => [zuGroupKey(b, 'build'), i]));
+    const keys = [...groups.keys()].sort(view === 'build'
+      ? (a, b) => (buildOrder.get(a) ?? 999) - (buildOrder.get(b) ?? 999)
+      : zuNameCollator.compare);
+    // A single picked tile has one group: open it so the guns show straight away.
+    const autoOpen = searching || (zuDev.buildFilter && keys.length === 1);
+    body.innerHTML = keys.map((g) => {
+      const list = groups.get(g);
+      const behind = list.filter((d) => d.vsTarget === null || d.vsTarget < 0).length;
+      const open = autoOpen || zuDev.expanded.has(g);
+      return `
+        <tr class="zu-group-row" data-zu-group="${esc(g)}">
+          <td colspan="6"><span class="zu-caret">${open ? '▾' : '▸'}</span> <strong>${esc(g)}</strong>
+            <span class="badge zu-count">${list.length} gun${list.length === 1 ? '' : 's'}</span>
+            ${behind ? `<span class="badge badge--offline">${behind} behind</span>` : '<span class="badge badge--online">All on target</span>'}</td>
+        </tr>${open ? list.map(zuDeviceRow).join('') : ''}`;
+    }).join('');
+  }
+
+  function zuCsvCell(v) {
+    let s = v === null || v === undefined ? '' : String(v);
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+
+  function exportZebraDevices() {
+    const rows = zuFilteredDevices();
+    const target = zebraTab.fleet.target || (zebraTab.state && zebraTab.state.currentTarget) || '';
+    const header = ['Device', 'Model', 'Serial', 'Android version', 'Build', 'Status vs target', 'Target build',
+      'Department', 'SOTI group path', 'Online', 'Last check-in'];
+    const lines = [header, ...rows.map((d) => [
+      d.name, d.model, d.serial, d.androidVersion, d.build, zuStatusText(d.vsTarget), target,
+      d.group, d.groupPath, d.isOnline ? 'Online' : 'Offline',
+      d.lastCheckIn ? new Date(d.lastCheckIn).toLocaleString() : '',
+    ])].map((r) => r.map(zuCsvCell).join(','));
+    const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    const scope = zuDev.buildFilter
+      ? `${zuShortBuild(zuDev.buildFilter.build)}-${zuDev.buildFilter.model}`.replace(/[^A-Za-z0-9.-]+/g, '_')
+      : zuEl('zu-dev-status').value;
+    a.download = `zebra-fleet-${scope}-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  function renderZebraSummary() {
+    const st = zebraTab.state;
+    const target = (st && st.currentTarget) || (zebraTab.fleet && zebraTab.fleet.target);
+    if (target) zuEl('zu-stat-target').textContent = zuShortBuild(target);
+    if (st) {
+      zuEl('zu-stat-target-src').textContent = st.targetSource === 'fleet'
+        ? 'Newest build running on any gun'
+        : 'Last known (SOTI unreachable)';
+      zuEl('zu-stat-newest').textContent = st.releases.length ? zuShortBuild(st.releases[0].build) : '—';
+    }
+    if (zebraTab.fleet) {
+      const on = zebraTab.fleet.devices.filter((d) => d.vsTarget === 0).length;
+      const behind = zebraTab.fleet.devices.filter((d) => d.vsTarget === null || d.vsTarget < 0).length;
+      zuEl('zu-stat-ontarget').textContent = `${on} / ${zebraTab.fleet.total}`;
+      zuEl('zu-stat-behind').textContent = String(behind);
+    }
+  }
+
+  function renderZebraBaselineOptions() {
+    const st = zebraTab.state;
+    if (!st) return;
+    const builds = new Map();
+    builds.set(st.currentTarget, 'current target');
+    for (const b of (zebraTab.fleet ? zebraTab.fleet.builds : [])) {
+      if (b.build && !builds.has(b.build)) builds.set(b.build, 'in fleet');
+    }
+    for (const r of st.releases) {
+      if (!builds.has(r.build)) builds.set(r.build, 'listed release');
+    }
+    // A baseline picked from the rows may not be in the fleet or the list; keep it selectable.
+    if (zebraTab.baseline && !builds.has(zebraTab.baseline)) builds.set(zebraTab.baseline, 'selected');
+    const sel = zuEl('zu-baseline');
+    const selected = zebraTab.baseline || st.baseline;
+    sel.innerHTML = [...builds.entries()].map(([build, label]) =>
+      `<option value="${esc(build)}"${build === selected ? ' selected' : ''}>${esc(zuShortBuild(build))} (${esc(label)})</option>`).join('');
+  }
+
+  function zuConstraintSummary(r) {
+    if (!r.knownConstraints) return '<span class="cell-na">notes not read</span>';
+    if (r.vsTarget <= 0) return `${r.knownConstraints.length} listed`;
+    const d = r.constraintsVsTarget;
+    if (!d) return `${r.knownConstraints.length} listed`;
+    const parts = [];
+    if (d.fixed.length) parts.push(`<span class="badge badge--online">${d.fixed.length} fixed</span>`);
+    if (d.added.length) parts.push(`<span class="badge badge--offline">${d.added.length} new</span>`);
+    parts.push(`<span class="zu-hint">${d.stillOpen.length} unchanged</span>`);
+    return parts.join(' ');
+  }
+
+  function renderZebraReleases() {
+    const rows = zebraTab.state.releases.map((r) => {
+      const issueNames = [...new Set(r.matches.map((m) => m.issueTitle))];
+      return `
+        <tr${r.vsTarget > 0 ? ' class="zu-row-newer"' : ''}>
+          <td class="cell-firmware">${esc(zuShortBuild(r.build))}${r.releaseNotesUrl ? `<br><a class="cell-ip-link" href="${esc(r.releaseNotesUrl)}" target="_blank" rel="noopener">Release notes</a>` : ''}</td>
+          <td>${r.parsed ? esc(r.parsed.securityBulletin || '—') : '<span class="cell-na">notes not read</span>'}</td>
+          <td>${zuVsBadge(r.vsTarget)}</td>
+          <td>${r.sinceBaseline.length}</td>
+          <td>${zuConstraintSummary(r)}</td>
+          <td>${issueNames.length ? issueNames.map((n) => `<span class="badge badge--compliance-ok">${esc(n)}</span>`).join(' ') : '<span class="cell-na">none</span>'}</td>
+          <td class="cell-actions">
+            <button class="btn btn--sm" data-zu-action="details" data-build="${esc(r.build)}">${zebraTab.openBuild === r.build ? 'Hide' : 'Details'}</button>
+            <button class="btn btn--sm" data-zu-action="refresh" data-build="${esc(r.build)}">Re-read notes</button>
+            ${r.build === zebraTab.state.baseline ? '<span class="badge zu-count">Comparing against</span>'
+              : `<button class="btn btn--sm" data-zu-action="baseline" data-build="${esc(r.build)}" title="See everything newer releases add on top of this build">Compare against this</button>`}
+            ${r.vsTarget === 0 ? '' : `<button class="btn btn--sm" data-zu-action="remove" data-build="${esc(r.build)}" title="Take this release off the list">Remove</button>`}
+          </td>
+        </tr>`;
+    });
+    zuEl('zu-releases-body').innerHTML = rows.join('') ||
+      '<tr class="table-placeholder"><td colspan="7">No releases listed. Add one from Zebra\'s LifeGuard email.</td></tr>';
+  }
+
+  function zuList(title, items, highlight) {
+    return items && items.length
+      ? `<h4>${esc(title)}</h4><ul>${items.map((i) => `<li${highlight && highlight.has(i) ? ' class="zu-match"' : ''}>${esc(i)}</li>`).join('')}</ul>`
+      : '';
+  }
+
+  function renderZebraReleaseDetail() {
+    const box = zuEl('zu-release-detail');
+    const r = zebraTab.state && zebraTab.state.releases.find((x) => x.build === zebraTab.openBuild);
+    if (!r) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+    const matchedItems = new Set(r.matches.map((m) => m.item));
+    const updateBody = (s) => `
+        <p class="zu-hint">${esc(s.summary)}</p>
+        ${zuList('Resolved issues (what this hotfix fixes)', s.resolvedIssues, matchedItems)}
+        ${zuList('New features', s.newFeatures, matchedItems)}
+        ${zuList('Usage notes', s.usageNotes)}
+        ${!s.resolvedIssues.length && !s.newFeatures.length ? '<p class="zu-hint">No bug fixes or features listed: security patches only.</p>' : ''}`;
+
+    const own = r.ownUpdate
+      ? `<h3>What this hotfix fixed${r.previousUpdate ? ` (vs previous update ${esc(zuShortBuild(r.previousUpdate))})` : ''}</h3>${updateBody(r.ownUpdate)}`
+      : '<p class="zu-hint">This build\'s own LifeGuard section wasn\'t found in the notes.</p>';
+
+    const d = r.constraintsVsPrevious;
+    let known;
+    if (!r.knownConstraints) known = '<p class="zu-hint">Release notes not read yet.</p>';
+    else if (!d) known = zuList('Zebra known issues in this build', r.knownConstraints) || '<p class="zu-hint">None listed.</p>';
+    else {
+      known = (zuList('Fixed (no longer listed)', d.fixed) + zuList('New in this build', d.added) + zuList('Still open', d.stillOpen)) ||
+        '<p class="zu-hint">None listed.</p>';
+      if (!d.fixed.length && !d.added.length) known = '<p class="zu-hint">Same list as the previous release: nothing fixed or added.</p>' + known;
+    }
+
+    // Cumulative view only adds something when more than this hotfix's own update is in range.
+    const cumulative = r.sinceBaseline.length > 1
+      ? `<h3>All updates since ${esc(zuShortBuild(zebraTab.state.baseline))} (${r.sinceBaseline.length})</h3>` +
+        r.sinceBaseline.map((s) => `<div class="zu-update"><h4>${esc(s.build)}</h4>${updateBody(s)}</div>`).join('')
+      : '';
+
+    box.innerHTML = `
+      <div class="zu-detail">
+        <h3>${esc(zuShortBuild(r.build))}</h3>
+        ${r.parsed && r.parsed.models ? `<p class="zu-hint">Covers: ${esc(r.parsed.models)}</p>` : ''}
+        <div class="zu-update">${own}</div>
+        <div class="zu-update">
+          <h3>Zebra known issues${r.previousListed ? ` vs ${esc(zuShortBuild(r.previousListed))}` : ''}</h3>
+          ${known}
+        </div>
+        ${cumulative ? `<div class="zu-update">${cumulative}</div>` : ''}
+      </div>`;
+    box.classList.remove('hidden');
+  }
+
+  function renderZebraConstraints() {
+    const st = zebraTab.state;
+    const box = zuEl('zu-constraints');
+    const target = st.releases.find((r) => r.build === st.currentTarget);
+    if (!target || !target.knownConstraints) {
+      box.innerHTML = `<p class="zu-hint">Release notes for ${esc(zuShortBuild(st.currentTarget))} haven't been read yet. Click Re-read notes on that release.</p>`;
+      return;
+    }
+    const newer = st.releases.filter((r) => r.vsTarget > 0 && r.constraintsVsTarget);
+    const fixedBy = new Map();
+    for (const r of newer) for (const c of r.constraintsVsTarget.fixed) if (!fixedBy.has(c)) fixedBy.set(c, r.build);
+    box.innerHTML = target.knownConstraints.length
+      ? `<ul>${target.knownConstraints.map((c) => `<li>${esc(c)}${fixedBy.has(c)
+        ? ` <span class="badge badge--online">Fixed in ${esc(zuShortBuild(fixedBy.get(c)))}</span>` : ''}</li>`).join('')}</ul>`
+      : '<p class="zu-hint">Zebra lists no known constraints for this build.</p>';
+  }
+
+  async function addZebraRelease() {
+    const btn = zuEl('zu-add-btn');
+    btn.disabled = true;
+    btn.textContent = 'Reading release notes…';
+    try {
+      await zuApi('/api/zebra/releases', zuJson('POST', {
+        build: zuEl('zu-add-build').value.trim(),
+        releaseNotesUrl: zuEl('zu-add-url').value.trim(),
+      }));
+      zuEl('zu-add-build').value = '';
+      zuEl('zu-add-url').value = '';
+      zuEl('zu-error-banner').classList.add('hidden');
+      await loadZebraState();
+    } catch (err) {
+      zuShowError(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Add release';
+    }
+  }
+
+  async function loadZebraDownloads() {
+    const sel = zuEl('zu-download-select');
+    try {
+      const data = await zuApi('/api/zebra/downloads');
+      sel.innerHTML = data.files.map((f) =>
+        `<option value="${esc(f.fileName)}">${esc(f.fileName)} (${(f.size / 1073741824).toFixed(2)} GB)</option>`).join('') ||
+        '<option value="">No HE_*_UPDATE zip in Downloads</option>';
+    } catch (err) {
+      sel.innerHTML = '<option value="">Could not read Downloads</option>';
+      zuShowError(err.message);
+    }
+  }
+
+  async function verifyZebraDownload() {
+    const fileName = zuEl('zu-download-select').value;
+    const box = zuEl('zu-verify-result');
+    if (!fileName) return;
+    const btn = zuEl('zu-verify-btn');
+    btn.disabled = true;
+    box.classList.remove('hidden');
+    box.innerHTML = `<p class="zu-hint">Checking ${esc(fileName)} (hashing ~2 GB takes a few seconds)&hellip;</p>`;
+    try {
+      const v = await zuApi('/api/zebra/verify-download', zuJson('POST', { fileName }));
+      const ok = (cond) => cond ? '<span class="badge badge--online">OK</span>' : '<span class="badge badge--offline">Check</span>';
+      const listed = zebraTab.state && zebraTab.state.releases.some((r) => r.build === v.buildId);
+      box.innerHTML = `
+        <div class="detail-stat-grid">
+          <div class="detail-stat"><div class="detail-stat-label">Build in package</div><div class="detail-stat-value">${esc(v.buildId || 'not found')} ${ok(v.nameMatchesBuild)}</div></div>
+          <div class="detail-stat"><div class="detail-stat-label">Security patch</div><div class="detail-stat-value">${esc(v.securityPatch || '—')}</div></div>
+          <div class="detail-stat"><div class="detail-stat-label">Package type</div><div class="detail-stat-value">${esc(v.otaType || '—')}${v.downgradeAllowed ? ' (downgrade allowed)' : ''}</div></div>
+          ${v.modelsSupported.map((m) => `<div class="detail-stat"><div class="detail-stat-label">${esc(m.model)} supported</div><div class="detail-stat-value">${ok(m.supported)}</div></div>`).join('')}
+          <div class="detail-stat"><div class="detail-stat-label">Listed in Releases</div><div class="detail-stat-value">${ok(listed)}</div></div>
+          <div class="detail-stat"><div class="detail-stat-label">Size</div><div class="detail-stat-value">${(v.size / 1073741824).toFixed(2)} GB</div></div>
+        </div>
+        <p class="zu-hint">SHA256: <code>${esc(v.sha256)}</code></p>`;
+    } catch (err) {
+      box.innerHTML = `<p class="zu-hint">${esc(err.message)}</p>`;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   const profilesTab = {
     lastUpdatedText: '',
     all:    [],
@@ -5754,6 +6258,7 @@
       else if (activeTab === 'apppolicies') clearMcAppsCache().then(fetchAppPoliciesList);
       else if (activeTab === 'ping')        triggerPingRun();
       else if (activeTab === 'portals')     triggerPortalsRun();
+      else if (activeTab === 'zebraupdates') loadZebraUpdates();
     });
 
     // Setup column dropdowns (connect, mobicontrol, portals, profiles, apppolicies, report only — mcapps uses setupDropdown in initMcApps)
@@ -5799,6 +6304,7 @@
     initDeviceDetailModal();
     initProfilesList();
     initAppPoliciesList();
+    initZebraUpdates();
     initPing();
     initPortals();
   });

@@ -94,6 +94,11 @@
           <span class="tab-dropdown-item-dot"></span>
           Reporting
         </button>
+        <button class="tab-dropdown-item" data-tab="zebraupdates" role="menuitem menuitemradio"
+                aria-controls="tab-zebraupdates">
+          <span class="tab-dropdown-item-dot"></span>
+          Zebra Updates
+        </button>
       </div>
     </div>
     <button class="tab-btn" data-tab="ping" role="tab"
@@ -594,6 +599,123 @@
       <section id="profiles-detail" class="table-wrap hidden" aria-label="Profile detail">
         <button id="profiles-back-btn" class="btn-clear" style="margin:12px 0 0 12px;">&larr; Back to all profiles</button>
         <div id="profiles-detail-content"></div>
+      </section>
+    </div>
+
+    <!-- ═══ ZEBRA UPDATES TAB ═══════════════════════════════════════════════ -->
+    <div id="tab-zebraupdates" class="tab-content" role="tabpanel">
+      <div id="zu-error-banner" class="error-banner hidden">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="8" cy="8" r="7" stroke="#c0392b" stroke-width="1.5"/>
+          <path d="M8 4v5M8 11v1" stroke="#c0392b" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+        <span id="zu-error-message">Failed to load data.</span>
+      </div>
+
+      <section class="summary-grid" aria-label="Zebra update summary">
+        <div class="card card--total">
+          <div class="card-label">Current Target</div>
+          <div id="zu-stat-target" class="card-value zu-build-value">—</div>
+          <div id="zu-stat-target-src" class="zu-hint">Newest build running on any gun</div>
+        </div>
+        <div class="card card--online">
+          <div class="card-label">Guns On Target</div>
+          <div id="zu-stat-ontarget" class="card-value">—</div>
+        </div>
+        <div class="card card--offline">
+          <div class="card-label">Guns Behind Target</div>
+          <div id="zu-stat-behind" class="card-value">—</div>
+        </div>
+        <div class="card card--warn">
+          <div class="card-label">Newest Listed Release</div>
+          <div id="zu-stat-newest" class="card-value zu-build-value">—</div>
+        </div>
+      </section>
+
+      <section class="zu-section" aria-label="Fleet devices">
+        <div class="filter-bar">
+          <h2 class="zu-heading">Fleet devices</h2>
+          <button id="zu-fleet-refresh" class="btn btn--sm">Refresh</button>
+          <input type="text" id="zu-dev-search" class="filter-input" placeholder="Search name, group, build or serial" aria-label="Search devices" />
+        </div>
+        <div id="zu-build-tiles" class="filter-bar zu-tiles" aria-label="Builds in the fleet"><span class="zu-hint">Loading builds&hellip;</span></div>
+        <div class="filter-bar">
+          <select id="zu-dev-status" class="filter-select" aria-label="Status filter">
+            <option value="behind">Behind target</option>
+            <option value="all">All devices</option>
+            <option value="ontarget">On target</option>
+          </select>
+          <select id="zu-dev-model" class="filter-select" aria-label="Model filter"><option value="">All models</option></select>
+          <select id="zu-dev-view" class="filter-select" aria-label="View">
+            <option value="grouped">Grouped by department</option>
+            <option value="build">Grouped by build</option>
+            <option value="list">List</option>
+          </select>
+          <button id="zu-dev-expand" class="btn btn--sm">Expand all</button>
+          <button id="zu-dev-collapse" class="btn btn--sm">Collapse all</button>
+          <button id="zu-dev-export" class="btn btn--sm btn--primary">Export CSV</button>
+          <span id="zu-dev-count" class="zu-hint"></span>
+        </div>
+        <div class="table-wrap zu-scroll">
+          <table class="printer-table">
+            <thead><tr>
+              <th class="zu-sortable" data-zu-sort="name">Device</th>
+              <th class="zu-sortable" data-zu-sort="model">Model</th>
+              <th class="zu-sortable" data-zu-sort="build">Build</th>
+              <th class="zu-sortable" data-zu-sort="vsTarget">Vs target</th>
+              <th class="zu-sortable" data-zu-sort="group">Group</th>
+              <th class="zu-sortable" data-zu-sort="lastCheckIn">Last check-in</th>
+            </tr></thead>
+            <tbody id="zu-dev-body"><tr class="table-placeholder"><td colspan="6">Loading&hellip;</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="zu-section" aria-label="Zebra releases">
+        <div class="filter-bar">
+          <h2 class="zu-heading">Releases</h2>
+          <span class="zu-hint">New build from Zebra's LifeGuard email? Enter the build ID (e.g. 14-44-02.00-UG-U00) and click Add release. The release notes are read automatically.</span>
+        </div>
+        <div class="filter-bar">
+          <input type="text" id="zu-add-build" class="filter-input" placeholder="Build, e.g. 14-44-02.00-UG-U00" aria-label="Build ID" />
+          <input type="url" id="zu-add-url" class="filter-input" placeholder="Release-notes PDF link (optional)" aria-label="Release notes URL" />
+          <button id="zu-add-btn" class="btn btn--sm btn--primary">Add release</button>
+        </div>
+        <div class="filter-bar">
+          <label for="zu-baseline" class="zu-label">Compare against</label>
+          <select id="zu-baseline" class="filter-select" aria-label="Baseline build"></select>
+          <span class="zu-hint">Shows what changed between this build and each release, and which known issues it mentions.</span>
+        </div>
+        <div class="table-wrap">
+          <table class="printer-table">
+            <thead><tr><th>Release</th><th>Security bulletin</th><th>Vs target</th><th>Updates since baseline</th><th>Zebra known issues vs target</th><th>Our issues mentioned</th><th>Actions</th></tr></thead>
+            <tbody id="zu-releases-body"><tr class="table-placeholder"><td colspan="7">Loading releases&hellip;</td></tr></tbody>
+          </table>
+        </div>
+        <div id="zu-release-detail" class="table-wrap hidden"></div>
+      </section>
+
+      <section class="zu-section" aria-label="Known issues">
+        <div class="filter-bar">
+          <h2 class="zu-heading">Known issues on current target</h2>
+          <span class="zu-hint">From the Known Constraints section of Zebra's release notes for the target build. Updated automatically.</span>
+        </div>
+        <div id="zu-constraints" class="table-wrap zu-pad"><p class="zu-hint">Loading&hellip;</p></div>
+      </section>
+
+      <section class="zu-section" aria-label="Download and verify">
+        <div class="filter-bar">
+          <h2 class="zu-heading">Download &amp; verify</h2>
+          <a class="btn btn--sm" href="https://www.zebra.com/us/en/support-downloads/mobile-computers/handheld/mc3300x.html" target="_blank" rel="noopener">MC3300x downloads</a>
+          <a class="btn btn--sm" href="https://www.zebra.com/us/en/support-downloads/mobile-computers/handheld/mc9300.html" target="_blank" rel="noopener">MC93 downloads</a>
+          <span class="zu-hint">Sign in to Zebra, download the HE_FULL_UPDATE zip to your Downloads folder, then verify it here.</span>
+        </div>
+        <div class="filter-bar">
+          <select id="zu-download-select" class="filter-select" aria-label="Zip in Downloads"></select>
+          <button id="zu-downloads-refresh" class="btn btn--sm">Rescan Downloads</button>
+          <button id="zu-verify-btn" class="btn btn--sm btn--primary">Verify</button>
+        </div>
+        <div id="zu-verify-result" class="zu-verify hidden"></div>
       </section>
     </div>
 

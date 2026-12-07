@@ -3189,6 +3189,276 @@ app.post('/api/portals/settings', (req, res) => {
 schedulePingRun();
 schedulePortalRun();
 
+// ─── Zebra Updates (LifeGuard OS release tracking) ───────────────────────────
+
+const zebra = require('./lib/zebra-updates');
+
+const ZEBRA_STORE_PATH    = path.join(__dirname, 'data', 'zebra-updates.json');
+const ZEBRA_NOTES_BASE    = 'https://www.zebra.com/content/dam/support-dam/en/documentation/unrestricted/release-notes';
+const ZEBRA_DOWNLOADS_DIR = path.join(require('os').homedir(), 'Downloads');
+const ZEBRA_ZIP_NAME_RE   = /^HE_(FULL|DELTA)_UPDATE_[A-Za-z0-9._-]+\.zip$/;
+const ZEBRA_FULL_BUILD_RE = /^\d{2}-\d{2}-\d{2}\.\d{2}-[A-Z]{2}-U\d+(-STD-[A-Z]{3}-\d{2})?$/;
+
+const ZEBRA_DEFAULT_STORE = {
+  // Last known target; replaced automatically by the newest build running on any Zebra gun.
+  currentTarget: '14-41-13.00-UG-U06-STD-HEL-04',
+  // Our own issues to watch for in release notes (not edited from the tab).
+  knownIssues: [
+    { id: 'scan-intermittent', title: 'Intermittent scanner failure', keywords: ['stop scanning', 'scanning intermittently', 'datawedge'] },
+    { id: 'os-update-loop', title: 'OS update re-installs after it already installed', keywords: ['osupdate', 'os update'] },
+  ],
+  releases: [
+    { build: '14-41-13.00-UG-U06-STD-HEL-04', releaseNotesUrl: `${ZEBRA_NOTES_BASE}/0001/HE_FULL_UPDATE_14-41-13.00-UG-U06-STD-HEL-04.pdf`, addedAt: null, parsed: null },
+  ],
+};
+
+function loadZebraStore() {
+  try {
+    return JSON.parse(fs.readFileSync(ZEBRA_STORE_PATH, 'utf8'));
+  } catch (err) {
+    if (err.code !== 'ENOENT') console.error('[zebra] store unreadable, using defaults:', err.message);
+    return JSON.parse(JSON.stringify(ZEBRA_DEFAULT_STORE));
+  }
+}
+
+function saveZebraStore(store) {
+  fs.mkdirSync(path.dirname(ZEBRA_STORE_PATH), { recursive: true });
+  fs.writeFileSync(ZEBRA_STORE_PATH, JSON.stringify(store, null, 2));
+}
+
+function normalizeZebraBuild(input) {
+  const s = String(input || '').trim();
+  if (!ZEBRA_FULL_BUILD_RE.test(s)) return null;
+  return /-STD-/.test(s) ? s : `${s}-STD-HEL-04`;
+}
+
+function isZebraNotesUrl(u) {
+  try {
+    const url = new URL(u);
+    return url.protocol === 'https:' && url.hostname === 'www.zebra.com' && url.pathname.toLowerCase().endsWith('.pdf');
+  } catch { return false; }
+}
+
+async function fetchZebraNotes(url) {
+  const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 soti-dashboard' } });
+  if (!res.ok) throw new Error(`Release notes fetch failed (${res.status})`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > 30 * 1024 * 1024) throw new Error('Release notes PDF too large');
+  if (buf.subarray(0, 4).toString() !== '%PDF') throw new Error('Release notes URL did not return a PDF');
+  const pdfParse = require('pdf-parse/lib/pdf-parse.js');
+  const { text } = await pdfParse(buf);
+  return { ...zebra.parseReleaseNotes(text), fetchedAt: new Date().toISOString() };
+}
+
+async function parseZebraRelease(release) {
+  const candidates = release.releaseNotesUrl
+    ? [release.releaseNotesUrl]
+    : [`${ZEBRA_NOTES_BASE}/0001/HE_FULL_UPDATE_${release.build}.pdf`, `${ZEBRA_NOTES_BASE}/HE_FULL_UPDATE_${release.build}.pdf`];
+  let lastErr;
+  for (const url of candidates) {
+    try {
+      release.parsed = await fetchZebraNotes(url);
+      release.releaseNotesUrl = url;
+      return release;
+    } catch (err) { lastErr = err; }
+  }
+  throw lastErr;
+}
+
+// Zebra fleet from SOTI, cached briefly so the state and fleet calls share one pull.
+const ZEBRA_FLEET_TTL_MS = 5 * 60 * 1000;
+let zebraFleetCache = null;
+
+async function getZebraFleet(force) {
+  if (!force && zebraFleetCache && Date.now() - zebraFleetCache.at < ZEBRA_FLEET_TTL_MS) return zebraFleetCache;
+  if (!MC_BASE_URL || !MC_CLIENT_ID || !MC_CLIENT_SECRET || !MC_USERNAME || !MC_PASSWORD) {
+    throw new Error('MobiControl credentials not fully configured in .env');
+  }
+  const devices = (await fetchAllMcDevices()).map(processMcDevice)
+    .filter((d) => /zebra/i.test(d.model))
+    .map((d) => ({
+      name: d.name,
+      model: d.model.replace(/^\s*Zebra Technologies\s*/i, '').trim(),
+      build: d.firmware,
+      // Last two levels of the SOTI group path, e.g. "Inbound\Stocking".
+      group: String(d.groupPath || d.group || '').split('\\').filter(Boolean).slice(-2).join('\\'),
+      groupPath: String(d.groupPath || d.group || '').replace(/^\\+/, ''),
+      serial: d.serial,
+      androidVersion: d.osVersion,
+      lastCheckIn: d.lastCheckIn,
+      isOnline: d.isOnline,
+    }));
+  let target = null;
+  for (const d of devices) {
+    if (zebra.parseBuildId(d.build) && (!target || zebra.compareBuilds(d.build, target) > 0)) target = d.build;
+  }
+  zebraFleetCache = { at: Date.now(), devices, target };
+  return zebraFleetCache;
+}
+
+// Target = newest build on any gun. Keeps the store in step and lists that build as a release.
+async function syncZebraTarget(store) {
+  let fleet = null;
+  try { fleet = await getZebraFleet(); } catch (err) { console.error('[zebra] fleet unavailable, using last known target:', err.message); }
+  if (!fleet || !fleet.target) return { store, fleet, targetSource: 'last known' };
+  let changed = false;
+  if (store.currentTarget !== fleet.target) { store.currentTarget = fleet.target; changed = true; }
+  if (!store.releases.some((r) => r.build === fleet.target)) {
+    const release = { build: fleet.target, releaseNotesUrl: null, addedAt: new Date().toISOString(), parsed: null };
+    try { await parseZebraRelease(release); } catch (err) { console.error(`[zebra] notes for ${fleet.target}:`, err.message); }
+    store.releases.push(release);
+    changed = true;
+  }
+  if (changed) saveZebraStore(store);
+  return { store, fleet, targetSource: 'fleet' };
+}
+
+app.get('/api/zebra/state', async (req, res) => {
+  const { store, targetSource } = await syncZebraTarget(loadZebraStore());
+  const baseline = normalizeZebraBuild(req.query.baseline) || store.currentTarget;
+  const targetRelease = store.releases.find((r) => r.build === store.currentTarget);
+  const targetConstraints = targetRelease && targetRelease.parsed ? targetRelease.parsed.knownConstraints : null;
+  const sorted = store.releases.slice().sort((a, b) => zebra.compareBuilds(b.build, a.build));
+  const constraintsOf = (r) => (r && r.parsed && Array.isArray(r.parsed.knownConstraints) ? r.parsed.knownConstraints : null);
+  const releases = sorted
+    .map((r, i) => {
+      const sections = r.parsed ? zebra.sectionsBetween(r.parsed.sections, baseline, r.build) : [];
+      const constraints = constraintsOf(r);
+      // This hotfix's own LifeGuard section, and the update it follows (notes list newest first).
+      const own = r.parsed ? r.parsed.sections.find((s) => zebra.compareBuilds(s.build, r.build) === 0) || null : null;
+      const prevSection = r.parsed ? r.parsed.sections.find((s) => zebra.compareBuilds(s.build, r.build) < 0) : null;
+      // Known issues compared with the next older release in the list whose notes have been read.
+      const prevListed = sorted.slice(i + 1).find((p) => constraintsOf(p));
+      return {
+        ownUpdate: own,
+        previousUpdate: prevSection ? prevSection.build : null,
+        previousListed: prevListed ? prevListed.build : null,
+        constraintsVsPrevious: constraints && prevListed ? zebra.diffConstraints(constraintsOf(prevListed), constraints) : null,
+        build: r.build,
+        releaseNotesUrl: r.releaseNotesUrl,
+        addedAt: r.addedAt,
+        parsed: r.parsed ? { securityBulletin: r.parsed.securityBulletin, models: r.parsed.models, fetchedAt: r.parsed.fetchedAt } : null,
+        vsTarget: zebra.compareBuilds(r.build, store.currentTarget),
+        vsBaseline: zebra.compareBuilds(r.build, baseline),
+        sinceBaseline: sections,
+        matches: zebra.matchKnownIssues(sections, store.knownIssues),
+        knownConstraints: constraints,
+        constraintsVsTarget: constraints && targetConstraints ? zebra.diffConstraints(targetConstraints, constraints) : null,
+      };
+    });
+  res.json({ currentTarget: store.currentTarget, targetSource, baseline, knownIssues: store.knownIssues, releases });
+});
+
+app.get('/api/zebra/fleet-builds', async (req, res) => {
+  try {
+    const fleet = await getZebraFleet(req.query.refresh === '1');
+    const { store } = await syncZebraTarget(loadZebraStore());
+    const vs = (build) => (zebra.parseBuildId(build) ? zebra.compareBuilds(build, store.currentTarget) : null);
+    const groups = new Map();
+    for (const d of fleet.devices) {
+      const key = `${d.build}|${d.model}`;
+      if (!groups.has(key)) groups.set(key, { build: d.build, model: d.model, total: 0 });
+      groups.get(key).total++;
+    }
+    const builds = [...groups.values()]
+      .map((g) => ({ ...g, vsTarget: vs(g.build) }))
+      .sort((a, b) => zebra.compareBuilds(b.build, a.build) || a.model.localeCompare(b.model));
+    const devices = fleet.devices
+      .map((d) => ({ ...d, vsTarget: vs(d.build) }))
+      .sort((a, b) => (Date.parse(b.lastCheckIn) || 0) - (Date.parse(a.lastCheckIn) || 0));
+    res.json({ total: fleet.devices.length, target: store.currentTarget, builds, devices, lastUpdated: new Date(fleet.at).toISOString() });
+  } catch (err) {
+    console.error('[/api/zebra/fleet-builds]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/zebra/releases', async (req, res) => {
+  const build = normalizeZebraBuild(req.body && req.body.build);
+  if (!build) return res.status(400).json({ error: 'Build must look like 14-41-13.00-UG-U06 or 14-41-13.00-UG-U06-STD-HEL-04' });
+  const url = req.body.releaseNotesUrl ? String(req.body.releaseNotesUrl).trim() : '';
+  if (url && !isZebraNotesUrl(url)) return res.status(400).json({ error: 'Release notes URL must be an https://www.zebra.com/...pdf link' });
+
+  const store = loadZebraStore();
+  if (store.releases.some((r) => r.build === build)) return res.status(409).json({ error: `${build} is already listed` });
+  const release = { build, releaseNotesUrl: url || null, addedAt: new Date().toISOString(), parsed: null };
+  try {
+    await parseZebraRelease(release);
+  } catch (err) {
+    return res.status(502).json({ error: `Could not read release notes for ${build}: ${err.message}. Paste the release-notes PDF link from Zebra and try again.` });
+  }
+  store.releases.push(release);
+  saveZebraStore(store);
+  res.json({ ok: true, build });
+});
+
+app.post('/api/zebra/releases/:build/refresh', async (req, res) => {
+  const store = loadZebraStore();
+  const release = store.releases.find((r) => r.build === req.params.build);
+  if (!release) return res.status(404).json({ error: 'Release not found' });
+  try {
+    await parseZebraRelease(release);
+    saveZebraStore(store);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+app.delete('/api/zebra/releases/:build', (req, res) => {
+  const store = loadZebraStore();
+  const before = store.releases.length;
+  store.releases = store.releases.filter((r) => r.build !== req.params.build);
+  if (store.releases.length === before) return res.status(404).json({ error: 'Release not found' });
+  saveZebraStore(store);
+  res.json({ ok: true });
+});
+
+app.get('/api/zebra/downloads', (req, res) => {
+  try {
+    const files = fs.readdirSync(ZEBRA_DOWNLOADS_DIR)
+      .filter((f) => ZEBRA_ZIP_NAME_RE.test(f))
+      .map((f) => {
+        const st = fs.statSync(path.join(ZEBRA_DOWNLOADS_DIR, f));
+        return { fileName: f, size: st.size, modified: st.mtime.toISOString() };
+      })
+      .sort((a, b) => b.modified.localeCompare(a.modified));
+    res.json({ folder: ZEBRA_DOWNLOADS_DIR, files });
+  } catch (err) {
+    res.status(500).json({ error: `Could not read Downloads folder: ${err.message}` });
+  }
+});
+
+app.post('/api/zebra/verify-download', async (req, res) => {
+  const fileName = String((req.body && req.body.fileName) || '');
+  if (!ZEBRA_ZIP_NAME_RE.test(fileName) || path.basename(fileName) !== fileName) {
+    return res.status(400).json({ error: 'Pick a HE_FULL_UPDATE_/HE_DELTA_UPDATE_ zip from your Downloads folder' });
+  }
+  const filePath = path.join(ZEBRA_DOWNLOADS_DIR, fileName);
+  if (!fs.existsSync(filePath)) return res.status(404).json({ error: `${fileName} is not in ${ZEBRA_DOWNLOADS_DIR}` });
+  try {
+    const info = zebra.inspectOtaZip(filePath);
+    const sha256 = await zebra.sha256File(filePath);
+    const fleetModels = ['MC3300x', 'MC93'];
+    const result = {
+      fileName,
+      size: info.size,
+      buildId: info.buildId,
+      securityPatch: info.securityPatch,
+      otaType: info.otaType,
+      downgradeAllowed: info.downgradeAllowed,
+      modelsSupported: fleetModels.map((m) => ({ model: m, supported: info.models.includes(m) })),
+      nameMatchesBuild: !!info.buildId && fileName.includes(info.buildId),
+      sha256,
+    };
+    console.log(`[zebra] verified ${fileName}: build=${result.buildId} sha256=${sha256}`);
+    res.json(result);
+  } catch (err) {
+    console.error('[/api/zebra/verify-download]', err.message);
+    res.status(500).json({ error: `Could not read ${fileName}: ${err.message}` });
+  }
+});
+
 app.listen(PORT, () => {
   console.log(`SOTI Dashboard running at http://localhost:${PORT}`);
 });
