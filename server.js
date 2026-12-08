@@ -3195,8 +3195,16 @@ const zebra = require('./lib/zebra-updates');
 
 const ZEBRA_STORE_PATH    = path.join(__dirname, 'data', 'zebra-updates.json');
 const ZEBRA_NOTES_BASE    = 'https://www.zebra.com/content/dam/support-dam/en/documentation/unrestricted/release-notes';
-const ZEBRA_DOWNLOADS_DIR = path.join(require('os').homedir(), 'Downloads');
-const ZEBRA_ZIP_NAME_RE   = /^HE_(FULL|DELTA)_UPDATE_[A-Za-z0-9._-]+\.zip$/;
+const ZEBRA_CATALOG_PATH  = path.join(__dirname, 'data', 'zebra-catalog.json');
+const ZEBRA_CATALOG_TTL_MS = 6 * 60 * 60 * 1000;
+const ZEBRA_HTTP_HEADERS  = { 'User-Agent': 'Mozilla/5.0 soti-dashboard', Accept: 'application/json, */*' };
+const ZEBRA_SUPPORT_PATH  = '/us/en/support-downloads/mobile-computers/handheld';
+// SOTI model name -> Zebra's support page and the model name Zebra uses in its download feed.
+// A fleet model missing here still shows in the tab, just without a "latest from Zebra" lookup.
+const ZEBRA_MODEL_PAGES = {
+  MC3300x: { feedModel: 'MC3300x', slug: 'mc3300x' },
+  MC93:    { feedModel: 'MC9300',  slug: 'mc9300' },
+};
 const ZEBRA_FULL_BUILD_RE = /^\d{2}-\d{2}-\d{2}\.\d{2}-[A-Z]{2}-U\d+(-STD-[A-Z]{3}-\d{2})?$/;
 
 const ZEBRA_DEFAULT_STORE = {
@@ -3253,7 +3261,7 @@ async function fetchZebraNotes(url) {
 async function parseZebraRelease(release) {
   const candidates = release.releaseNotesUrl
     ? [release.releaseNotesUrl]
-    : [`${ZEBRA_NOTES_BASE}/0001/HE_FULL_UPDATE_${release.build}.pdf`, `${ZEBRA_NOTES_BASE}/HE_FULL_UPDATE_${release.build}.pdf`];
+    : ['/0002', '/0001', ''].map((dir) => `${ZEBRA_NOTES_BASE}${dir}/HE_FULL_UPDATE_${release.build}.pdf`);
   let lastErr;
   for (const url of candidates) {
     try {
@@ -3274,8 +3282,10 @@ async function getZebraFleet(force) {
   if (!MC_BASE_URL || !MC_CLIENT_ID || !MC_CLIENT_SECRET || !MC_USERNAME || !MC_PASSWORD) {
     throw new Error('MobiControl credentials not fully configured in .env');
   }
-  const devices = (await fetchAllMcDevices()).map(processMcDevice)
-    .filter((d) => /zebra/i.test(d.model))
+  // Filter on the raw manufacturer: processMcDevice drops "Zebra Technologies" from the model text.
+  const devices = (await fetchAllMcDevices())
+    .filter((raw) => /zebra/i.test(raw.Manufacturer || ''))
+    .map(processMcDevice)
     .map((d) => ({
       name: d.name,
       model: d.model.replace(/^\s*Zebra Technologies\s*/i, '').trim(),
@@ -3292,7 +3302,8 @@ async function getZebraFleet(force) {
   for (const d of devices) {
     if (zebra.parseBuildId(d.build) && (!target || zebra.compareBuilds(d.build, target) > 0)) target = d.build;
   }
-  zebraFleetCache = { at: Date.now(), devices, target };
+  // Each model's own target: the newest build running on any gun of that model.
+  zebraFleetCache = { at: Date.now(), devices, target, targets: zebra.targetsByModel(devices) };
   return zebraFleetCache;
 }
 
@@ -3336,6 +3347,8 @@ app.get('/api/zebra/state', async (req, res) => {
         constraintsVsPrevious: constraints && prevListed ? zebra.diffConstraints(constraintsOf(prevListed), constraints) : null,
         build: r.build,
         releaseNotesUrl: r.releaseNotesUrl,
+        releaseDate: r.releaseDate || null,
+        source: r.source || 'manual',
         addedAt: r.addedAt,
         parsed: r.parsed ? { securityBulletin: r.parsed.securityBulletin, models: r.parsed.models, fetchedAt: r.parsed.fetchedAt } : null,
         vsTarget: zebra.compareBuilds(r.build, store.currentTarget),
@@ -3353,7 +3366,9 @@ app.get('/api/zebra/fleet-builds', async (req, res) => {
   try {
     const fleet = await getZebraFleet(req.query.refresh === '1');
     const { store } = await syncZebraTarget(loadZebraStore());
-    const vs = (build) => (zebra.parseBuildId(build) ? zebra.compareBuilds(build, store.currentTarget) : null);
+    // Status is measured against the device's own model target, not one fleet-wide build.
+    const targetOf = (model) => fleet.targets[model] || null;
+    const vs = (build, model) => (zebra.parseBuildId(build) && targetOf(model) ? zebra.compareBuilds(build, targetOf(model)) : null);
     const groups = new Map();
     for (const d of fleet.devices) {
       const key = `${d.build}|${d.model}`;
@@ -3361,12 +3376,12 @@ app.get('/api/zebra/fleet-builds', async (req, res) => {
       groups.get(key).total++;
     }
     const builds = [...groups.values()]
-      .map((g) => ({ ...g, vsTarget: vs(g.build) }))
+      .map((g) => ({ ...g, vsTarget: vs(g.build, g.model) }))
       .sort((a, b) => zebra.compareBuilds(b.build, a.build) || a.model.localeCompare(b.model));
     const devices = fleet.devices
-      .map((d) => ({ ...d, vsTarget: vs(d.build) }))
+      .map((d) => ({ ...d, target: targetOf(d.model), vsTarget: vs(d.build, d.model) }))
       .sort((a, b) => (Date.parse(b.lastCheckIn) || 0) - (Date.parse(a.lastCheckIn) || 0));
-    res.json({ total: fleet.devices.length, target: store.currentTarget, builds, devices, lastUpdated: new Date(fleet.at).toISOString() });
+    res.json({ total: fleet.devices.length, target: store.currentTarget, targets: fleet.targets, builds, devices, lastUpdated: new Date(fleet.at).toISOString() });
   } catch (err) {
     console.error('[/api/zebra/fleet-builds]', err.message);
     res.status(500).json({ error: err.message });
@@ -3414,50 +3429,189 @@ app.delete('/api/zebra/releases/:build', (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/zebra/downloads', (req, res) => {
+// ─── Latest from Zebra (read-only lookup of zebra.com's public download feed) ──
+
+const zebraShortId = (build) => (zebra.parseBuildId(build) || {}).id || null;
+
+async function fetchZebraFeed(slug) {
+  const pagePath = `/content/zebra1${ZEBRA_SUPPORT_PATH}/${slug}`;
+  const url = `https://www.zebra.com/content/servlet/supportdownload/downloadsearch?pagePath=${encodeURIComponent(pagePath)}`;
+  const res = await fetch(url, {
+    headers: { ...ZEBRA_HTTP_HEADERS, Referer: `https://www.zebra.com${ZEBRA_SUPPORT_PATH}/${slug}.html` },
+    signal: AbortSignal.timeout(45000),
+  });
+  if (!res.ok) throw new Error(`zebra.com returned ${res.status}`);
+  const releases = zebra.parseDownloadFeed(await res.json());
+  if (!releases.length) throw new Error('zebra.com returned no LifeGuard releases');
+  return releases;
+}
+
+let zebraCatalog = null; // { checkedAt, releases: [{ build, releaseDate, releaseNotesUrl, models }], errors }
+
+function loadZebraCatalog() {
+  if (zebraCatalog) return zebraCatalog;
+  try { zebraCatalog = JSON.parse(fs.readFileSync(ZEBRA_CATALOG_PATH, 'utf8')); }
+  catch { zebraCatalog = { checkedAt: null, releases: [], errors: [] }; }
+  return zebraCatalog;
+}
+
+// Releases Zebra has published for the fleet's models. Cached on disk so the last good
+// answer still shows when zebra.com is unreachable.
+async function getZebraCatalog(force, fleet) {
+  const current = loadZebraCatalog();
+  const fresh = current.checkedAt && Date.now() - Date.parse(current.checkedAt) < ZEBRA_CATALOG_TTL_MS;
+  if (!force && fresh) return current;
+
+  // Only releases on the fleet's own track (GMS vs non-GMS), e.g. "UG" -> G.
+  const sample = zebra.parseBuildId(fleet.target);
+  const wantTrack = sample ? sample.track[1] : 'G';
+  const models = [...new Set(fleet.devices.map((d) => d.model))].filter((m) => ZEBRA_MODEL_PAGES[m]);
+  const byBuild = new Map();
+  const errors = [];
+  const add = (r, model) => {
+    if (!byBuild.has(r.build)) byBuild.set(r.build, { build: r.build, releaseDate: r.releaseDate, releaseNotesUrl: r.releaseNotesUrl, models: [] });
+    const entry = byBuild.get(r.build);
+    if (!entry.models.includes(model)) entry.models.push(model);
+    if (!entry.releaseNotesUrl && r.releaseNotesUrl) entry.releaseNotesUrl = r.releaseNotesUrl;
+  };
+  await Promise.all(models.map(async (model) => {
+    const { feedModel, slug } = ZEBRA_MODEL_PAGES[model];
+    try {
+      for (const r of await fetchZebraFeed(slug)) {
+        if (zebra.parseBuildId(r.build).track[1] === wantTrack && r.models.includes(feedModel)) add(r, model);
+      }
+    } catch (err) {
+      console.error(`[zebra] latest-release lookup for ${model}:`, err.message);
+      errors.push({ model, message: err.message });
+      // Keep what we last knew for this model.
+      for (const old of current.releases) if (old.models.includes(model)) add(old, model);
+    }
+  }));
+  const allFailed = models.length > 0 && errors.length === models.length;
+  zebraCatalog = {
+    checkedAt: allFailed ? current.checkedAt : new Date().toISOString(),
+    lastAttemptAt: new Date().toISOString(),
+    releases: [...byBuild.values()].sort((a, b) => zebra.compareBuilds(b.build, a.build)),
+    errors,
+  };
   try {
-    const files = fs.readdirSync(ZEBRA_DOWNLOADS_DIR)
-      .filter((f) => ZEBRA_ZIP_NAME_RE.test(f))
-      .map((f) => {
-        const st = fs.statSync(path.join(ZEBRA_DOWNLOADS_DIR, f));
-        return { fileName: f, size: st.size, modified: st.mtime.toISOString() };
-      })
-      .sort((a, b) => b.modified.localeCompare(a.modified));
-    res.json({ folder: ZEBRA_DOWNLOADS_DIR, files });
+    fs.mkdirSync(path.dirname(ZEBRA_CATALOG_PATH), { recursive: true });
+    fs.writeFileSync(ZEBRA_CATALOG_PATH, JSON.stringify(zebraCatalog, null, 2));
+  } catch (err) { console.error('[zebra] could not save catalog:', err.message); }
+  if (!allFailed) await syncZebraCatalogReleases(zebraCatalog, fleet);
+  return zebraCatalog;
+}
+
+// Lists every Zebra release from the oldest fleet build onward and reads its notes,
+// so each version's fixes and known issues are available without adding it by hand.
+async function syncZebraCatalogReleases(catalog, fleet) {
+  const store = loadZebraStore();
+  // Start from the oldest fleet build on the targets' Android version. A straggler on an
+  // older Android version would otherwise drag in every release for that version too.
+  const androids = Object.values(fleet.targets).map((b) => zebra.parseBuildId(b).android);
+  const android = androids.length ? Math.min(...androids) : null;
+  let oldest = null;
+  for (const d of fleet.devices) {
+    const id = zebra.parseBuildId(d.build);
+    if (id && id.android === android && (!oldest || zebra.compareBuilds(d.build, oldest) < 0)) oldest = d.build;
+  }
+  const tooOld = (build) => !oldest || zebra.compareBuilds(build, oldest) < 0;
+  const before = store.releases.length;
+  store.releases = store.releases.filter((r) => !(r.source === 'zebra.com' && tooOld(r.build)));
+  let changed = store.releases.length !== before;
+  for (const c of catalog.releases) {
+    if (tooOld(c.build)) continue;
+    let r = store.releases.find((x) => zebraShortId(x.build) === c.build);
+    if (!r) {
+      const fromUrl = /HE_FULL_UPDATE_(.+?)\.pdf$/i.exec(c.releaseNotesUrl || '');
+      const build = (fromUrl && normalizeZebraBuild(fromUrl[1])) || normalizeZebraBuild(c.build);
+      if (!build) continue;
+      r = { build, releaseNotesUrl: null, addedAt: new Date().toISOString(), parsed: null };
+      store.releases.push(r);
+      changed = true;
+    }
+    if (r.source !== 'zebra.com') { r.source = 'zebra.com'; changed = true; }
+    if (c.releaseDate && r.releaseDate !== c.releaseDate) { r.releaseDate = c.releaseDate; changed = true; }
+    if (!r.releaseNotesUrl && c.releaseNotesUrl && isZebraNotesUrl(c.releaseNotesUrl)) { r.releaseNotesUrl = c.releaseNotesUrl; changed = true; }
+  }
+  const pending = store.releases.filter((r) => !r.parsed);
+  const worker = async () => {
+    for (let r = pending.shift(); r; r = pending.shift()) {
+      try { await parseZebraRelease(r); changed = true; }
+      catch (err) { console.error(`[zebra] notes for ${r.build}:`, err.message); }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  if (changed) saveZebraStore(store);
+}
+
+app.get('/api/zebra/latest', async (req, res) => {
+  try {
+    const fleet = await getZebraFleet();
+    const catalog = await getZebraCatalog(req.query.refresh === '1', fleet);
+    const models = [...new Set(fleet.devices.map((d) => d.model))].sort().map((model) => {
+      const page = ZEBRA_MODEL_PAGES[model];
+      const target = fleet.targets[model] || null;
+      const published = catalog.releases.filter((r) => r.models.includes(model));
+      const pick = (r) => ({ build: r.build, releaseDate: r.releaseDate, releaseNotesUrl: r.releaseNotesUrl });
+      return {
+        model,
+        devices: fleet.devices.filter((d) => d.model === model).length,
+        target,
+        supported: !!page,
+        pageUrl: page ? `https://www.zebra.com${ZEBRA_SUPPORT_PATH}/${page.slug}.html` : null,
+        latest: published.length ? pick(published[0]) : null,
+        newer: target ? published.filter((r) => zebra.compareBuilds(r.build, target) > 0).map(pick) : [],
+      };
+    });
+    res.json({ checkedAt: catalog.checkedAt, lastAttemptAt: catalog.lastAttemptAt || null, errors: catalog.errors || [], models });
   } catch (err) {
-    res.status(500).json({ error: `Could not read Downloads folder: ${err.message}` });
+    console.error('[/api/zebra/latest]', err.message);
+    res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/zebra/verify-download', async (req, res) => {
-  const fileName = String((req.body && req.body.fileName) || '');
-  if (!ZEBRA_ZIP_NAME_RE.test(fileName) || path.basename(fileName) !== fileName) {
-    return res.status(400).json({ error: 'Pick a HE_FULL_UPDATE_/HE_DELTA_UPDATE_ zip from your Downloads folder' });
-  }
-  const filePath = path.join(ZEBRA_DOWNLOADS_DIR, fileName);
-  if (!fs.existsSync(filePath)) return res.status(404).json({ error: `${fileName} is not in ${ZEBRA_DOWNLOADS_DIR}` });
-  try {
-    const info = zebra.inspectOtaZip(filePath);
-    const sha256 = await zebra.sha256File(filePath);
-    const fleetModels = ['MC3300x', 'MC93'];
-    const result = {
-      fileName,
-      size: info.size,
-      buildId: info.buildId,
-      securityPatch: info.securityPatch,
-      otaType: info.otaType,
-      downgradeAllowed: info.downgradeAllowed,
-      modelsSupported: fleetModels.map((m) => ({ model: m, supported: info.models.includes(m) })),
-      nameMatchesBuild: !!info.buildId && fileName.includes(info.buildId),
-      sha256,
+// Everything that changed between two builds, in either order.
+app.get('/api/zebra/compare', (req, res) => {
+  const a = zebraShortId(req.query.from);
+  const b = zebraShortId(req.query.to);
+  if (!a || !b) return res.status(400).json({ error: 'Pick two builds to compare' });
+  const [from, to] = zebra.compareBuilds(a, b) <= 0 ? [a, b] : [b, a];
+  const store = loadZebraStore();
+  const newestFirst = store.releases.slice().sort((x, y) => zebra.compareBuilds(y.build, x.build));
+  const sections = zebra.collectSections(newestFirst.filter((r) => r.parsed).map((r) => r.parsed));
+  const updates = zebra.sectionsBetween(sections, from, to);
+  const inRange = (build) => zebra.compareBuilds(build, from) > 0 && zebra.compareBuilds(build, to) <= 0;
+  const have = new Set(updates.map((s) => s.build));
+  const side = (id) => {
+    const r = store.releases.find((x) => zebraShortId(x.build) === id);
+    return {
+      build: id,
+      listed: !!r,
+      releaseDate: (r && r.releaseDate) || null,
+      releaseNotesUrl: (r && r.releaseNotesUrl) || null,
+      securityBulletin: (r && r.parsed && r.parsed.securityBulletin) || null,
+      knownConstraints: r && r.parsed && Array.isArray(r.parsed.knownConstraints) ? r.parsed.knownConstraints : null,
     };
-    console.log(`[zebra] verified ${fileName}: build=${result.buildId} sha256=${sha256}`);
-    res.json(result);
-  } catch (err) {
-    console.error('[/api/zebra/verify-download]', err.message);
-    res.status(500).json({ error: `Could not read ${fileName}: ${err.message}` });
-  }
+  };
+  const fromSide = side(from);
+  const toSide = side(to);
+  res.json({
+    from: fromSide,
+    to: toSide,
+    same: from === to,
+    updates,
+    matches: zebra.matchKnownIssues(updates, store.knownIssues),
+    constraintsDiff: fromSide.knownConstraints && toSide.knownConstraints
+      ? zebra.diffConstraints(fromSide.knownConstraints, toSide.knownConstraints) : null,
+    // Builds Zebra published in this range whose changes we could not read.
+    missing: [...new Set([
+      ...loadZebraCatalog().releases.map((r) => r.build),
+      ...store.releases.map((r) => zebraShortId(r.build)),
+    ])].filter((id) => id && inRange(id) && !have.has(id)),
+  });
 });
+
 
 app.listen(PORT, () => {
   console.log(`SOTI Dashboard running at http://localhost:${PORT}`);

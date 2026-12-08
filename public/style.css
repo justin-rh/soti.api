@@ -1786,3 +1786,9 @@ th.sort-asc .sort-icon, th.sort-desc .sort-icon {
 .zu-tile--active { border-color: var(--color-primary); box-shadow: 0 0 0 2px rgba(59, 130, 246, .35); background: rgba(59, 130, 246, .08); }
 .zu-tile-build { font-family: var(--font-mono, monospace); font-size: .8rem; font-weight: 600; }
 .zu-tile-meta { font-size: .8rem; color: var(--color-text-muted); }
+.zu-target-line { font-family: var(--font-mono, monospace); font-size: .8rem; font-weight: 600; line-height: 1.5; }
+.zu-target-model { display: inline-block; min-width: 5.5em; font-family: inherit; font-weight: 400; color: var(--color-text-muted); }
+.zu-detail--flat { margin-top: 0; padding: 0; border: 0; background: none; }
+.zu-detail--flat p { margin: .25rem 0 .5rem; font-size: .85rem; line-height: 1.6; }
+.zu-warn { color: var(--color-alert, #f59e0b); }
+#zu-cmp-result { max-height: 560px; overflow-y: auto; }

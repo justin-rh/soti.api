@@ -114,3 +114,58 @@ test('parseReleaseNotes reads Known Constraints and diffConstraints compares bui
   assert.deepEqual(d.added, ['New limitation']);
   assert.deepEqual(d.stillOpen, [knownConstraints[1]]);
 });
+
+const { targetsByModel, parseDownloadFeed, collectSections } = require('../lib/zebra-updates');
+
+test('targetsByModel picks the newest build per model and skips unreadable builds', () => {
+  const targets = targetsByModel([
+    { model: 'MC93', build: '14-32-12.00-UG-U06-STD-HEL-04' },
+    { model: 'MC93', build: '14-41-13.00-UG-U06-STD-HEL-04' },
+    { model: 'MC3300x', build: '14-32-12.00-UG-U06-STD-HEL-04' },
+    { model: 'MC3300x', build: '' },
+    { model: 'TC52', build: 'unknown' },
+  ]);
+  assert.deepEqual(targets, {
+    MC93: '14-41-13.00-UG-U06-STD-HEL-04',
+    MC3300x: '14-32-12.00-UG-U06-STD-HEL-04',
+  });
+});
+
+test('parseDownloadFeed keeps LifeGuard OS releases with their notes link', () => {
+  const feed = [{
+    Download: [
+      {
+        categoryType: 'Operating System',
+        assetShortDisplayTitle: 'LifeGuard Update 14-47-12.00-UG-U00',
+        releaseDate: '2026-11-18T00:00:00.000Z',
+        productModel: ['MC9300', 'MC3300x'],
+        versionDownloadReferences: [{
+          helpfulLinksInformation: '<p><a href="/content/dam/release-notes/0002/HE_FULL_UPDATE_14-47-12.00-UG-U00-STD-HEL-04.pdf">Notes</a>'
+            + '<a href="https://www.zebra.com/content/dam/release-notes/SDM660-A14-OS-Update-Instructions.pdf">How to</a></p>',
+        }],
+      },
+      { categoryType: 'Operating System', assetShortDisplayTitle: 'Android 14 OS Update Instructions', productModel: ['MC9300'] },
+      { categoryType: 'Driver', assetShortDisplayTitle: 'LifeGuard Update 14-47-12.00-UG-U00', productModel: ['MC9300'] },
+      { categoryType: 'Operating System', assetShortDisplayTitle: 'LifeGuard Update 14-44-28.00-UN-U00', productModel: ['MC3300x'] },
+    ],
+  }];
+  assert.deepEqual(parseDownloadFeed(feed), [
+    {
+      build: '14-47-12.00-UG-U00',
+      releaseDate: '2026-11-18T00:00:00.000Z',
+      models: ['MC9300', 'MC3300x'],
+      releaseNotesUrl: 'https://www.zebra.com/content/dam/release-notes/0002/HE_FULL_UPDATE_14-47-12.00-UG-U00-STD-HEL-04.pdf',
+    },
+    { build: '14-44-28.00-UN-U00', releaseDate: null, models: ['MC3300x'], releaseNotesUrl: null },
+  ]);
+  assert.deepEqual(parseDownloadFeed(null), []);
+});
+
+test('collectSections merges notes across releases, one section per build, newest first', () => {
+  const newer = { sections: [{ build: '14-44-28.00-UG-U02', summary: 'new' }, { build: '14-44-28.00-UG-U00', summary: 'from newer notes' }] };
+  const older = { sections: [{ build: '14-44-28.00-UG-U00', summary: 'from older notes' }, { build: '14-41-13.00-UG-U09', summary: 'old' }] };
+  const all = collectSections([newer, older, null]);
+  assert.deepEqual(all.map((s) => s.build), ['14-44-28.00-UG-U02', '14-44-28.00-UG-U00', '14-41-13.00-UG-U09']);
+  assert.equal(all[1].summary, 'from newer notes');
+  assert.deepEqual(sectionsBetween(all, '14-41-13.00-UG-U09', '14-44-28.00-UG-U00').map((s) => s.build), ['14-44-28.00-UG-U00']);
+});
