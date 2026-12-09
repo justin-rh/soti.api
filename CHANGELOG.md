@@ -6,6 +6,18 @@ Format: one `## YYYY-MM-DD` section per push (not per commit), with a subsection
 Only add/edit bullets under your own name to avoid merge conflicts. Newest date at top.
 Add an optional `Notes:` line under your bullets to flag things to circle back on (e.g. affects another issue, needs verification, blocked on something).
 
+## 2026-12-09
+### Edgar Lopez
+- Renamed the dashboard to RFID Device Hub: new header logo and favicon
+- MobiControl tab: platform switch with device counts, one Filters panel (Status, Compliance, Group, Tag) in place of four dropdowns, removable active-filter chips
+- Device compare now takes two or more devices; the first one ticked is the reference
+- Toolbars tidied across the MobiControl tabs: Columns / Views / Export CSV grouped on the right, sticky table headers
+- MobiControl device tag management, tag filter, and column / view menus for MobiControl and Portals
+- App Management tab: Apps and App Policies merged into one tab with By App / By Policy views
+- Device Audit tags open a device detail modal
+
+Notes: first push of the device tags, App Management and Zebra Updates work (see 2026-12-07).
+
 ## 2026-12-07
 ### Edgar Lopez
 - Zebra Updates tab (MobiControl menu): fleet device list with per-model target build, list / department / build grouping, CSV export
@@ -15,7 +27,7 @@ Add an optional `Notes:` line under your bullets to flag things to circle back o
 - Fixed Zebra fleet list showing no devices (was matching on model text that no longer includes the manufacturer)
 - Removed the download & verify section; the tab is view-only and cannot push updates
 
-Notes: local only on branch `device-tags-zebra`, not pushed. The zebra.com feed is undocumented, so the lookup could break if Zebra changes their site.
+Notes: the zebra.com feed is undocumented, so the lookup could break if Zebra changes their site.
 
 ## 2026-07-24
 ### Justin Rhoda

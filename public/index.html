@@ -3,23 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RFID Dashboard</title>
+  <title>RFID Device Hub</title>
+  <link rel="icon" type="image/png" href="img/favicon.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <header class="header">
     <div class="header-left">
       <div class="header-logo">
-        <svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-          <rect width="28" height="28" rx="6" fill="#1a56db"/>
-          <rect x="5" y="8" width="7" height="5" rx="1" fill="white"/>
-          <rect x="5" y="15" width="7" height="5" rx="1" fill="white"/>
-          <rect x="14" y="8" width="9" height="5" rx="1" fill="white" opacity="0.7"/>
-          <rect x="14" y="15" width="9" height="5" rx="1" fill="white" opacity="0.7"/>
-        </svg>
+        <!-- The icon from the RFID Device Hub logo (source: assets/rfid-device-hub-logo.png). -->
+        <img src="img/logo-mark.png" width="88" height="52" alt="" />
       </div>
       <div>
-        <h1 class="header-title">RFID Dashboard</h1>
+        <h1 class="header-title">RFID <span class="header-title-accent">Device Hub</span></h1>
         <p id="header-subtitle" class="header-subtitle">Printer Monitoring Dashboard</p>
       </div>
     </div>
@@ -233,7 +229,7 @@
     </div>
 
     <!-- ═══ MOBICONTROL TAB ══════════════════════════════════════════════════ -->
-    <div id="tab-mobicontrol" class="tab-content" role="tabpanel">
+    <div id="tab-mobicontrol" class="tab-content mc-tab" role="tabpanel">
 
       <div id="mc-error-banner" class="error-banner hidden">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -262,6 +258,14 @@
         </div>
       </section>
 
+      <!-- Platform switch: one colour per platform, with device counts. The
+           #mc-filter-platform select below stays in the page (hidden) as the
+           value the switch sets, so saved views and Clear keep working. -->
+      <section id="mc-platform-bar" class="platform-bar hidden" aria-label="Devices by platform">
+        <div id="mc-platform-switch" class="platform-switch" role="group" aria-label="Filter by platform"></div>
+        <div id="mc-platform-meter" class="platform-meter" aria-hidden="true"></div>
+      </section>
+
       <section class="filter-bar" aria-label="MobiControl filters">
         <div class="filter-search-wrap">
           <svg class="filter-search-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -274,32 +278,21 @@
         <select id="mc-filter-platform" class="filter-select" aria-label="Filter by platform">
           <option value="">All Platforms</option>
         </select>
-        <select id="mc-filter-status" class="filter-select" aria-label="Filter by status">
-          <option value="">All Statuses</option>
-          <option value="Online">Online</option>
-          <option value="Offline">Offline</option>
-        </select>
-        <select id="mc-filter-compliance" class="filter-select" aria-label="Filter by compliance">
-          <option value="">All Compliance</option>
-          <option value="Compliant">Compliant</option>
-          <option value="Non-Compliant">Non-Compliant</option>
-          <option value="Unknown">Unknown</option>
-        </select>
-        <select id="mc-filter-group" class="filter-select" aria-label="Filter by group">
-          <option value="">All Groups</option>
-        </select>
-        <select id="mc-filter-tag" class="filter-select" aria-label="Filter by tag">
-          <option value="">All Tags</option>
-        </select>
+        <!-- One Filters panel (Status, Compliance, Group, Tag) in place of four
+             dropdowns. The values are tick boxes built from the live data. -->
+        <div class="tab-group">
+          <button type="button" id="mc-filters-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
+            Filters <span id="mc-filters-count" class="filters-count hidden"></span>
+            <span class="tab-chevron">▾</span>
+          </button>
+          <div id="mc-filters-dropdown" class="tab-dropdown filters-panel hidden" role="group" aria-label="Device filters"></div>
+        </div>
         <button id="mc-clear-filters" class="btn-clear" title="Clear all filters">Clear</button>
-        <button id="mc-compare-btn" class="btn btn--sm" disabled title="Select 2 devices to compare">Compare (0/2)</button>
-      </section>
-
-      <section class="ping-controls" style="gap: 8px;">
-        <div class="ping-controls-row">
+        <div class="toolbar-actions">
+          <button id="mc-compare-btn" class="btn btn--sm" disabled title="Tick two or more devices to compare. The first one ticked is the reference.">Compare (0)</button>
           <div class="tab-group">
             <button type="button" id="mobicontrol-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
-              ⚙ Columns
+              Columns <span class="tab-chevron">▾</span>
             </button>
             <div id="mobicontrol-columns-dropdown" class="tab-dropdown hidden" role="menu">
               <div id="mobicontrol-columns-list"></div>
@@ -313,16 +306,14 @@
               <div id="mobicontrol-views-list"></div>
             </div>
           </div>
-          <button type="button" id="mc-save-view-btn" class="btn btn--sm" title="Save current view configuration">
-            💾 Save View
-          </button>
-          <button type="button" id="mc-csv-btn" class="btn btn--sm" title="Export to CSV">
-            📥 Export CSV
-          </button>
+          <button type="button" id="mc-csv-btn" class="btn btn--sm" title="Export to CSV">Export CSV</button>
         </div>
       </section>
 
-      <section class="table-wrap" aria-label="Device list">
+      <!-- The filters that are on, each removable on its own. -->
+      <section id="mc-active-filters" class="active-filters hidden" aria-label="Active filters"></section>
+
+      <section class="table-wrap sticky-head" aria-label="Device list">
         <table class="printer-table" id="mc-table">
           <thead>
             <tr>
@@ -355,7 +346,7 @@
     </div>
 
     <!-- ═══ GROUP ADVANCED SETTINGS TAB ════════════════════════════════════════ -->
-    <div id="tab-advsettings" class="tab-content" role="tabpanel">
+    <div id="tab-advsettings" class="tab-content mc-tab" role="tabpanel">
 
       <section class="summary-grid" aria-label="Advanced settings summary">
         <div class="card card--total">
@@ -386,7 +377,7 @@
         </div>
       </section>
 
-      <section class="table-wrap" aria-label="Group Advanced Settings">
+      <section class="table-wrap sticky-head" aria-label="Group Advanced Settings">
         <table class="printer-table" id="mc-adv-config-table">
           <thead>
             <tr>
@@ -410,7 +401,7 @@
     </div>
 
     <!-- ═══ MOBICONTROL APPS TAB ═══════════════════════════════════════════════ -->
-    <div id="tab-mcapps" class="tab-content" role="tabpanel">
+    <div id="tab-mcapps" class="tab-content mc-tab" role="tabpanel">
       <div class="appmgmt-toggle" role="group" aria-label="App Management view">
         <button type="button" class="btn btn--sm appmgmt-toggle-btn appmgmt-toggle-btn--active" data-appmgmt-view="mcapps" aria-pressed="true">By App</button>
         <button type="button" class="btn btn--sm appmgmt-toggle-btn" data-appmgmt-view="apppolicies" aria-pressed="false">By Policy</button>
@@ -462,30 +453,30 @@
           <option value="GooglePlayStore">Google Play</option>
           <option value="AppleAppStore">App Store</option>
         </select>
-        <div class="tab-group" id="mcapps-columns-group">
-          <button type="button" id="mcapps-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
-            Columns <span class="tab-chevron">▾</span>
-          </button>
-          <div id="mcapps-columns-dropdown" class="tab-dropdown hidden" role="menu">
-            <!-- populated by app.js -->
+        <div class="toolbar-actions">
+          <div class="tab-group" id="mcapps-columns-group">
+            <button type="button" id="mcapps-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
+              Columns <span class="tab-chevron">▾</span>
+            </button>
+            <div id="mcapps-columns-dropdown" class="tab-dropdown hidden" role="menu">
+              <!-- populated by app.js -->
+            </div>
           </div>
-        </div>
-        <div class="tab-group" id="mcapps-views-group">
-          <button type="button" id="mcapps-views-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
-            Views <span class="tab-chevron">▾</span>
-          </button>
-          <div id="mcapps-views-dropdown" class="tab-dropdown hidden" role="menu">
-            <div id="mcapps-views-list"><!-- populated by app.js --></div>
-            <div class="tab-dropdown-divider"></div>
-            <button type="button" id="mcapps-save-view-btn" class="tab-dropdown-item">+ Save current view&hellip;</button>
+          <div class="tab-group" id="mcapps-views-group">
+            <button type="button" id="mcapps-views-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
+              Views <span class="tab-chevron">▾</span>
+            </button>
+            <div id="mcapps-views-dropdown" class="tab-dropdown hidden" role="menu">
+              <div id="mcapps-views-list"><!-- populated by app.js --></div>
+              <div class="tab-dropdown-divider"></div>
+              <button type="button" id="mcapps-save-view-btn" class="tab-dropdown-item">Save current view</button>
+            </div>
           </div>
+          <button type="button" id="mcapps-csv-btn" class="btn btn--sm" title="Export to CSV">Export CSV</button>
         </div>
-        <button type="button" id="mcapps-csv-btn" class="btn btn--sm" title="Export to CSV">
-          📥 Export CSV
-        </button>
       </section>
 
-      <section class="table-wrap" aria-label="Enterprise apps list">
+      <section class="table-wrap sticky-head" aria-label="Enterprise apps list">
         <table class="printer-table" id="mcapps-table">
           <thead>
             <tr>
@@ -511,7 +502,7 @@
     </div>
 
     <!-- ═══ MOBICONTROL PROFILES TAB ═══════════════════════════════════════════ -->
-    <div id="tab-profiles" class="tab-content" role="tabpanel">
+    <div id="tab-profiles" class="tab-content mc-tab" role="tabpanel">
       <div id="profiles-error-banner" class="error-banner hidden">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <circle cx="8" cy="8" r="7" stroke="#c0392b" stroke-width="1.5"/>
@@ -553,31 +544,27 @@
           <select id="profiles-list-family-filter" class="filter-select" aria-label="Filter by device family">
             <option value="">All Families</option>
           </select>
-          <button id="profiles-list-refresh" class="btn btn--sm">Refresh</button>
-          <div class="tab-group">
-            <button type="button" id="profiles-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
-              ⚙ Columns
-            </button>
-            <div id="profiles-columns-dropdown" class="tab-dropdown hidden" role="menu">
-              <div id="profiles-columns-list"></div>
+          <div class="toolbar-actions">
+            <div class="tab-group">
+              <button type="button" id="profiles-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
+                Columns <span class="tab-chevron">▾</span>
+              </button>
+              <div id="profiles-columns-dropdown" class="tab-dropdown hidden" role="menu">
+                <div id="profiles-columns-list"></div>
+              </div>
             </div>
-          </div>
-          <div class="tab-group">
-            <button type="button" id="profiles-views-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
-              Views
-            </button>
-            <div id="profiles-views-dropdown" class="tab-dropdown hidden" role="menu">
-              <div id="profiles-views-list"></div>
+            <div class="tab-group">
+              <button type="button" id="profiles-views-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
+                Views
+              </button>
+              <div id="profiles-views-dropdown" class="tab-dropdown hidden" role="menu">
+                <div id="profiles-views-list"></div>
+              </div>
             </div>
+            <button type="button" id="profiles-csv-btn" class="btn btn--sm" title="Export to CSV">Export CSV</button>
           </div>
-          <button type="button" id="profiles-save-view-btn" class="btn btn--sm" title="Save current view configuration">
-            💾 Save View
-          </button>
-          <button type="button" id="profiles-csv-btn" class="btn btn--sm" title="Export to CSV">
-            📥 Export CSV
-          </button>
         </div>
-        <div class="table-wrap">
+        <div class="table-wrap sticky-head">
           <table class="printer-table" id="profiles-list-table">
             <thead>
               <tr>
@@ -603,7 +590,7 @@
     </div>
 
     <!-- ═══ ZEBRA UPDATES TAB ═══════════════════════════════════════════════ -->
-    <div id="tab-zebraupdates" class="tab-content" role="tabpanel">
+    <div id="tab-zebraupdates" class="tab-content mc-tab" role="tabpanel">
       <div id="zu-error-banner" class="error-banner hidden">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <circle cx="8" cy="8" r="7" stroke="#c0392b" stroke-width="1.5"/>
@@ -650,7 +637,6 @@
       <section class="zu-section" aria-label="Fleet devices">
         <div class="filter-bar">
           <h2 class="zu-heading">Fleet devices</h2>
-          <button id="zu-fleet-refresh" class="btn btn--sm">Refresh</button>
           <input type="text" id="zu-dev-search" class="filter-input" placeholder="Search name, group, build or serial" aria-label="Search devices" />
         </div>
         <div id="zu-build-tiles" class="filter-bar zu-tiles" aria-label="Builds in the fleet"><span class="zu-hint">Loading builds&hellip;</span></div>
@@ -668,10 +654,12 @@
           </select>
           <button id="zu-dev-expand" class="btn btn--sm">Expand all</button>
           <button id="zu-dev-collapse" class="btn btn--sm">Collapse all</button>
-          <button id="zu-dev-export" class="btn btn--sm btn--primary">Export CSV</button>
           <span id="zu-dev-count" class="zu-hint"></span>
+          <div class="toolbar-actions">
+            <button id="zu-dev-export" class="btn btn--sm" title="Export to CSV">Export CSV</button>
+          </div>
         </div>
-        <div class="table-wrap zu-scroll">
+        <div class="table-wrap sticky-head">
           <table class="printer-table">
             <thead><tr>
               <th class="zu-sortable" data-zu-sort="name">Device</th>
@@ -684,6 +672,9 @@
             </tr></thead>
             <tbody id="zu-dev-body"><tr class="table-placeholder"><td colspan="7">Loading&hellip;</td></tr></tbody>
           </table>
+          <div id="zu-dev-more" class="table-footer hidden">
+            <button type="button" id="zu-dev-toggle" class="btn btn--sm"></button>
+          </div>
         </div>
       </section>
 
@@ -728,7 +719,7 @@
     </div>
 
     <!-- ═══ APP POLICIES TAB ════════════════════════════════════════════════ -->
-    <div id="tab-apppolicies" class="tab-content" role="tabpanel">
+    <div id="tab-apppolicies" class="tab-content mc-tab" role="tabpanel">
       <div class="appmgmt-toggle" role="group" aria-label="App Management view">
         <button type="button" class="btn btn--sm appmgmt-toggle-btn" data-appmgmt-view="mcapps" aria-pressed="false">By App</button>
         <button type="button" class="btn btn--sm appmgmt-toggle-btn appmgmt-toggle-btn--active" data-appmgmt-view="apppolicies" aria-pressed="true">By Policy</button>
@@ -770,31 +761,27 @@
           <select id="apppolicies-list-family-filter" class="filter-select" aria-label="Filter by family">
             <option value="">All Families</option>
           </select>
-          <button id="apppolicies-list-refresh" class="btn btn--sm">Refresh</button>
-          <div class="tab-group">
-            <button type="button" id="apppolicies-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
-              ⚙ Columns
-            </button>
-            <div id="apppolicies-columns-dropdown" class="tab-dropdown hidden" role="menu">
-              <div id="apppolicies-columns-list"></div>
+          <div class="toolbar-actions">
+            <div class="tab-group">
+              <button type="button" id="apppolicies-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
+                Columns <span class="tab-chevron">▾</span>
+              </button>
+              <div id="apppolicies-columns-dropdown" class="tab-dropdown hidden" role="menu">
+                <div id="apppolicies-columns-list"></div>
+              </div>
             </div>
-          </div>
-          <div class="tab-group">
-            <button type="button" id="apppolicies-views-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
-              Views
-            </button>
-            <div id="apppolicies-views-dropdown" class="tab-dropdown hidden" role="menu">
-              <div id="apppolicies-views-list"></div>
+            <div class="tab-group">
+              <button type="button" id="apppolicies-views-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
+                Views
+              </button>
+              <div id="apppolicies-views-dropdown" class="tab-dropdown hidden" role="menu">
+                <div id="apppolicies-views-list"></div>
+              </div>
             </div>
+            <button type="button" id="apppolicies-csv-btn" class="btn btn--sm" title="Export to CSV">Export CSV</button>
           </div>
-          <button type="button" id="apppolicies-save-view-btn" class="btn btn--sm" title="Save current view configuration">
-            💾 Save View
-          </button>
-          <button type="button" id="apppolicies-csv-btn" class="btn btn--sm" title="Export to CSV">
-            📥 Export CSV
-          </button>
         </div>
-        <div class="table-wrap">
+        <div class="table-wrap sticky-head">
           <table class="printer-table" id="apppolicies-list-table">
             <thead>
               <tr>
@@ -1025,13 +1012,13 @@
     </div>
 
     <!-- ═══ REPORTING TAB ════════════════════════════════════════════════════ -->
-    <div id="tab-reporting" class="tab-content" role="tabpanel">
+    <div id="tab-reporting" class="tab-content mc-tab" role="tabpanel">
 
       <div class="reporting-layout">
-        <aside id="report-profile-list" class="report-profile-list" aria-label="Report profiles">
-          <button type="button" id="report-new-btn" class="btn btn--sm" style="width:100%;margin-bottom:8px;">+ New Report</button>
+        <nav id="report-profile-list" class="report-profile-list" aria-label="Reports">
           <div id="report-profile-items"></div>
-        </aside>
+          <button type="button" id="report-new-btn" class="btn btn--sm">New report</button>
+        </nav>
 
         <section id="report-detail-panel" class="report-detail-panel">
           <section class="filter-bar" aria-label="Reporting controls">
@@ -1049,19 +1036,11 @@
               </select>
               <input type="number" id="report-min-days-custom" class="filter-select report-min-days-input hidden" min="0" step="1" placeholder="Days" aria-label="Custom minimum days offline" />
             </div>
-            <button type="button" id="report-refresh-btn" class="btn btn--sm" title="Refresh report">
-              🔄 Refresh
-            </button>
-            <button type="button" id="report-csv-btn" class="btn btn--sm" title="Export to CSV">
-              📥 Export CSV
-            </button>
-          </section>
-
-          <section class="ping-controls" style="gap: 8px;">
-            <div class="ping-controls-row">
+            <p id="report-hint" class="report-hint"></p>
+            <div class="toolbar-actions">
               <div class="tab-group">
                 <button type="button" id="report-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
-                  ⚙ Columns
+                  Columns <span class="tab-chevron">▾</span>
                 </button>
                 <div id="report-columns-dropdown" class="tab-dropdown hidden" role="menu">
                   <div id="report-columns-list"></div>
@@ -1075,17 +1054,13 @@
                   <div id="report-views-list"></div>
                 </div>
               </div>
-              <button type="button" id="report-save-view-btn" class="btn btn--sm" title="Save current view configuration">
-                💾 Save View
-              </button>
+              <button type="button" id="report-csv-btn" class="btn btn--sm" title="Export to CSV">Export CSV</button>
             </div>
           </section>
 
           <section class="report-panel">
-            <p id="report-hint" class="report-hint"></p>
-
             <div id="report-devices-view">
-              <section class="table-wrap" aria-label="Report results">
+              <section class="table-wrap sticky-head" aria-label="Report results">
                 <table class="printer-table" id="report-table">
                   <thead id="report-table-head"></thead>
                   <tbody id="report-table-body">
@@ -1112,7 +1087,7 @@
               </div>
               <button type="button" id="coverage-scope-note-reopen" class="coverage-scope-note-reopen hidden">ⓘ About Expected / Missing</button>
               <div id="report-group-gaps" class="hidden" style="margin-bottom:12px;"></div>
-              <section class="table-wrap" aria-label="Coverage results">
+              <section class="table-wrap sticky-head" aria-label="Coverage results">
                 <table class="printer-table" id="report-coverage-table">
                   <thead>
                     <tr>

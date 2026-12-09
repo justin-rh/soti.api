@@ -63,7 +63,7 @@ body {
   background: var(--color-surface);
   border-bottom: 1px solid var(--color-border);
   box-shadow: var(--shadow-sm);
-  padding: 12px 24px;
+  padding: 8px 24px;   /* tight, so the 52px logo fits without a taller header */
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -76,17 +76,25 @@ body {
 
 .header-left  { display: flex; align-items: center; gap: 12px; }
 .header-logo  { flex-shrink: 0; }
+.header-logo img { display: block; }
 
+/* The site name is set like the logo's wordmark: "RFID" in the page's text
+   colour (the logo's navy would vanish on this dark header), "Device Hub" in
+   the logo's teal. The icon's dark tones are lifted for the same reason, so the
+   teal here matches the icon as it appears on the header, not the source file. */
 .header-title {
-  font-size: 1.15rem;
-  font-weight: 700;
+  font-size: 1.45rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
   color: var(--color-text);
   line-height: 1.2;
 }
+.header-title-accent { color: #12b5ad; }
 
+/* Says which system and tab you are on, so it is lighter than --color-text-muted. */
 .header-subtitle {
-  font-size: 0.8rem;
-  color: var(--color-text-muted);
+  font-size: 0.9rem;
+  color: #94a3b8;
   line-height: 1.2;
 }
 
@@ -107,11 +115,7 @@ body {
 .meta-label { color: var(--color-text-muted); }
 .meta-value { color: var(--color-text); font-weight: 500; }
 
-.countdown {
-  font-variant-numeric: tabular-nums;
-  font-family: var(--font-mono);
-  font-size: 0.85rem;
-}
+.countdown { font-variant-numeric: tabular-nums; }
 
 /* =========================================================
    Buttons — Unified System
@@ -587,6 +591,47 @@ th.sort-asc .sort-icon, th.sort-desc .sort-icon {
 .compare-row--diff td { background: rgba(192, 57, 43, 0.08); }
 .compare-col-header { font-weight: 600; }
 
+/* ── Device comparison (in the Compare modal) ─────────────── */
+.cmp-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.cmp-summary { font-weight: 600; color: var(--color-text); }
+.cmp-spacer { flex: 1; }
+.cmp-note { font-size: 0.75rem; color: var(--color-text-muted); }
+.cmp-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8125rem; color: var(--color-text-muted); cursor: pointer; }
+.cmp-toggle .filter-select { height: 28px; padding-top: 0; padding-bottom: 0; }
+.cmp-section { border: 1px solid var(--color-border); border-radius: var(--radius); margin-bottom: 8px; overflow: hidden; }
+.cmp-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border: none;
+  background: var(--color-surface2);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.cmp-head:hover { background: var(--color-bg); }
+.cmp-head-label { flex: 1; }
+.cmp-head .tab-chevron { color: var(--color-text-muted); transition: transform .15s; }
+.cmp-section.is-open .cmp-head .tab-chevron { transform: rotate(180deg); }
+.cmp-count { font-size: 0.75rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--color-alert-bg); color: var(--color-alert); }
+.cmp-count--same { background: var(--color-surface); color: var(--color-text-muted); }
+.cmp-body { display: none; overflow-x: auto; }
+.cmp-section.is-open .cmp-body { display: block; }
+.cmp-table { font-size: 0.8125rem; }
+.cmp-table th, .cmp-table td { padding: 7px 14px; text-align: left; vertical-align: top; }
+.cmp-child td:first-child { padding-left: 34px; color: var(--color-text-muted); }
+/* Amber: the devices disagree. Red: the reference is the one out of step. */
+.cmp-row--diff td { background: rgba(245, 158, 11, .06); }
+.cmp-row--out td { background: rgba(239, 68, 68, .09); }
+.cmp-cell--diff { color: var(--color-alert); font-weight: 600; }
+.cmp-ref { margin-left: 6px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--color-text-muted); }
+.cmp-empty { padding: 12px 14px; font-size: 0.8125rem; color: var(--color-text-muted); }
+
 .mcapp-detail {
   padding: 16px 20px;
   color: var(--color-text-muted);
@@ -1058,7 +1103,7 @@ th.sort-asc .sort-icon, th.sort-desc .sort-icon {
   display: flex;
   gap: 2px;
   position: sticky;
-  top: 61px;
+  top: var(--header-h, 61px);
   z-index: 90;
 }
 
@@ -1224,9 +1269,6 @@ th.sort-asc .sort-icon, th.sort-desc .sort-icon {
 
 /* Hide standalone save-view buttons — they're now in the views dropdown */
 #connect-save-view-btn,
-#mobicontrol-save-view-btn,
-#profiles-save-view-btn,
-#apppolicies-save-view-btn,
 #mcapps-save-view-btn,
 #portal-save-view-btn { display: none; }
 
@@ -1434,6 +1476,7 @@ th.sort-asc .sort-icon, th.sort-desc .sort-icon {
   cursor: pointer;
   font-size: 12.5px;
 }
+.coverage-scope-note-reopen.hidden { display: none; }
 .coverage-scope-note-reopen:hover { background: rgba(59,130,246,.15); border-color: var(--color-primary); }
 
 .badge--compliance-ok      { background: var(--color-online-bg);  color: var(--color-online);  }
@@ -1761,8 +1804,6 @@ th.sort-asc .sort-icon, th.sort-desc .sort-icon {
 .zu-match { font-weight: 600; color: var(--color-alert); }
 .zu-verify code { word-break: break-all; }
 #tab-zebraupdates .filter-input { padding-left: 10px; }
-.zu-scroll { max-height: 420px; overflow-y: auto; }
-.zu-scroll thead th { position: sticky; top: 0; background: var(--color-surface); z-index: 1; }
 /* Zebra tab: join each section's bars/tables into one card, keep inputs inline */
 #tab-zebraupdates .zu-section > *:not(:last-child) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 #tab-zebraupdates .zu-section > * + * { border-top-left-radius: 0; border-top-right-radius: 0; border-top: 1px solid var(--color-border); }
@@ -1792,3 +1833,343 @@ th.sort-asc .sort-icon, th.sort-desc .sort-icon {
 .zu-detail--flat p { margin: .25rem 0 .5rem; font-size: .85rem; line-height: 1.6; }
 .zu-warn { color: var(--color-alert, #f59e0b); }
 #zu-cmp-result { max-height: 560px; overflow-y: auto; }
+
+/* =========================================================
+   MobiControl tabs — one shared look
+   Everything below is scoped to the .mc-tab panels (Devices, Advanced
+   Settings, App Management, Profiles, Reporting, Zebra Updates) so the
+   SOTI Connect, Readers and Portals tabs keep their current styling.
+   ========================================================= */
+
+/* Reserve the scrollbar's width so the page doesn't jump sideways between long and short tabs. */
+html { scrollbar-gutter: stable; }
+
+.mc-tab {
+  /* Three text sizes: label (headers, pills, hints), body, heading. */
+  --fs-label:   0.786rem;  /* 11px */
+  --fs-body:    0.929rem;  /* 13px */
+  --fs-heading: 1.071rem;  /* 15px */
+  --ctl-h: 30px;           /* one height for every input, select and button */
+}
+
+.main:has(> .mc-tab.tab-content--active) { gap: 12px; }
+
+/* ── Summary cards: one compact row ─────────────────────── */
+.mc-tab .summary-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
+.mc-tab .card { padding: 10px 14px; border-left-width: 3px; }
+.mc-tab .card:hover { box-shadow: var(--shadow-sm); }
+.mc-tab .card-label { font-size: var(--fs-label); margin-bottom: 2px; }
+.mc-tab .card-value { font-size: 1.5rem; line-height: 1.2; }
+.mc-tab .zu-build-value { font-size: var(--fs-body); }
+.card--neutral, .card--android, .card--ios, .card--macos { border-left-color: var(--color-text-light); }
+
+/* ── Platform switch (Devices tab): one colour per platform ─
+   Hues are kept apart from the status colours (green online, red offline,
+   amber alert, purple non-compliant) so a platform never reads as a status. */
+.mc-tab {
+  --platform-android: #2dd4bf;
+  --platform-ios:     #f472b6;
+  --platform-macos:   #a78bfa;
+  --platform-windows: #38bdf8;
+  --platform-other:   #94a3b8;
+}
+.platform-bar {
+  background: var(--color-surface);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.platform-bar.hidden { display: none; }
+.platform-switch { display: flex; flex-wrap: wrap; gap: 6px; }
+.platform-chip {
+  --chip: var(--color-text-muted);
+  height: var(--ctl-h);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--fs-body);
+  font-weight: 500;
+  cursor: pointer;
+}
+.platform-chip:hover { border-color: var(--chip); }
+.platform-chip:focus-visible { outline: 2px solid var(--chip); outline-offset: 2px; }
+.platform-chip.is-active {
+  border-color: var(--chip);
+  background: color-mix(in srgb, var(--chip) 16%, transparent);
+}
+.platform-chip--all     { --chip: var(--color-primary); }
+.platform-chip--android { --chip: var(--platform-android); }
+.platform-chip--ios     { --chip: var(--platform-ios); }
+.platform-chip--macos   { --chip: var(--platform-macos); }
+.platform-chip--windows { --chip: var(--platform-windows); }
+.platform-chip--other   { --chip: var(--platform-other); }
+.platform-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--chip); flex: none; }
+.platform-chip--all .platform-dot { display: none; }
+.platform-count { font-family: var(--font-mono); font-weight: 600; color: var(--chip); }
+.platform-meter { display: flex; gap: 2px; height: 6px; border-radius: 3px; overflow: hidden; }
+.platform-seg { flex: 1 0 8px; background: var(--chip); transition: opacity .15s; }
+.platform-seg.is-dim { opacity: .25; }
+#mc-filter-platform { display: none; }
+
+/* ── Filters panel (Devices tab) ────────────────────────────
+   One button opens every filter as tick boxes, a column per filter. */
+.filters-panel {
+  gap: 0;
+  padding: 6px;
+  width: 280px;
+  max-width: calc(100vw - 48px);
+  /* The button sits right of the search box, so the panel opens leftwards. */
+  left: auto;
+  right: 0;
+}
+/* A single list of filters; each row opens to show its values. */
+.filters-section + .filters-section { border-top: 1px solid var(--color-border); }
+.mc-tab .filters-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--fs-body);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.filters-head:hover { background: var(--color-bg); }
+.filters-head-label { flex: 1; }
+.filters-head-value {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-label);
+  color: var(--color-text-muted);
+}
+.filters-head-value.has-value { color: var(--color-primary); font-weight: 600; }
+.filters-head .tab-chevron { color: var(--color-text-muted); transition: transform .15s; }
+.filters-section.is-open .filters-head .tab-chevron { transform: rotate(180deg); }
+.filters-body { display: none; padding: 2px 0 6px; }
+.filters-section.is-open .filters-body { display: block; }
+.mc-tab .filters-narrow { margin: 0 6px 4px; width: calc(100% - 12px); height: 26px; padding-left: 8px; }
+.filters-options {
+  display: flex; flex-direction: column; gap: 1px;
+  max-height: 300px; overflow-y: auto; overflow-x: hidden;
+  scrollbar-width: thin; scrollbar-color: var(--color-border) transparent;
+}
+.filters-option.hidden { display: none; }
+.filters-option-label { flex: 1; white-space: nowrap; }
+.filters-option-count { font-family: var(--font-mono); font-size: var(--fs-label); color: var(--color-text-muted); margin-left: 12px; }
+.filters-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--color-primary);
+  color: #fff;
+  font-size: var(--fs-label);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.filters-count.hidden { display: none; }
+.mc-tab .btn--filters-on { border-color: var(--color-primary); }
+
+/* ── Row actions: the ⋯ beside a device's name ──────────── */
+.cell-name-wrap { display: flex; align-items: center; gap: 6px; }
+.row-menu-btn {
+  opacity: 0;
+  flex: none;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--color-text-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+tr:hover .row-menu-btn,
+.row-menu-btn:focus-visible,
+.row-menu-btn[aria-expanded="true"] { opacity: 1; }
+.row-menu-btn:hover,
+.row-menu-btn[aria-expanded="true"] { background: var(--color-surface2); color: var(--color-text); }
+@media (hover: none) { .row-menu-btn { opacity: 1; } }
+.row-menu { position: fixed; margin: 0; min-width: 220px; z-index: 200; }
+.row-menu.hidden { display: none; }
+/* The device's name is a heading, not a row: its own shaded band, a small
+   caption, and no hover, so it can't be mistaken for an action. */
+.row-menu { padding: 0; overflow: hidden; }
+.row-menu-header {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 8px 14px;
+  background: var(--color-bg);
+  border-bottom: 1px solid var(--color-border);
+  cursor: default;
+}
+.row-menu-caption {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--color-text-muted);
+}
+.row-menu-name { font-size: var(--fs-body); font-weight: 600; color: var(--color-text); }
+/* Every action is its own full-width row with a line between, lined up on the left. */
+.row-menu .filters-section { padding: 3px 4px; }
+.row-menu .filters-head:focus { outline: none; }
+.row-menu .filters-head:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
+.row-menu .filters-head:disabled { opacity: .5; cursor: default; background: none; }
+.row-menu .filters-body .tab-dropdown-item { width: 100%; }
+.row-menu .tab-dropdown-item { padding: 6px 10px; color: var(--color-text); }
+.row-menu .tab-dropdown-item:disabled { opacity: .5; cursor: default; }
+.row-menu-check { width: 12px; flex: none; color: var(--color-primary); font-weight: 700; }
+.row-menu-swatch { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+
+.active-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.active-filters.hidden { display: none; }
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--fs-label);
+}
+.filter-chip-key { color: var(--color-text-muted); }
+.filter-chip-remove {
+  border: none;
+  background: none;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 10px;
+  line-height: 1;
+}
+.filter-chip-remove:hover { background: var(--color-surface2); color: var(--color-offline); }
+
+/* ── Toolbar: filters on the left, actions on the right ─── */
+.mc-tab .filter-bar { padding: 8px 12px; gap: 8px; }
+.toolbar-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.toolbar-actions .tab-dropdown { left: auto; right: 0; }
+#mcapps-views-dropdown > .tab-dropdown-divider { display: none; }
+
+.mc-tab .filter-input,
+.mc-tab .filter-select,
+.mc-tab .btn:not(.btn--action),
+.mc-tab .btn-clear {
+  height: var(--ctl-h);
+  font-size: var(--fs-body);
+}
+.mc-tab .filter-input  { padding-top: 0; padding-bottom: 0; }
+.mc-tab .filter-select { padding-top: 0; padding-bottom: 0; min-width: 120px; }
+.mc-tab .btn:not(.btn--action),
+.mc-tab .btn-clear {
+  padding: 0 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mc-tab .btn-clear { color: var(--color-text); }
+.mc-tab .tab-dropdown-item,
+.mc-tab .tab-dropdown-checkbox-item,
+.mc-tab .tab-dropdown-empty { font-size: var(--fs-body); }
+
+/* ── Tables ─────────────────────────────────────────────── */
+.mc-tab .printer-table { font-size: var(--fs-body); }
+.mc-tab .printer-table th { font-size: var(--fs-label); padding: 8px 12px; }
+.mc-tab .printer-table td { padding: 7px 12px; }
+.mc-tab .table-placeholder td { padding: 40px 16px; font-size: var(--fs-body); }
+.mc-tab .no-results { font-size: var(--fs-body); }
+.mc-tab .badge { font-size: var(--fs-label); padding: 2px 8px; }
+.mc-tab .cell-firmware,
+.mc-tab .cell-os { font-size: var(--fs-body); max-width: none; overflow: visible; }
+.mc-tab .cell-mc-user { font-size: var(--fs-body); }
+.mc-tab .row-count,
+.mc-tab .report-hint,
+.mc-tab .report-min-days-label,
+.mc-tab .zu-hint,
+.mc-tab .zu-label,
+.mc-tab .zu-tile-meta { font-size: var(--fs-label); }
+.mc-tab .zu-tile-build,
+.mc-tab .zu-target-line,
+.mc-tab .zu-pad,
+.mc-tab .mcapp-detail,
+.mc-tab .detail-stat-value { font-size: var(--fs-body); }
+.mc-tab .detail-stat-label,
+.mc-tab .mcapp-detail h4 { font-size: var(--fs-label); }
+.mc-tab .zu-heading { font-size: var(--fs-heading); margin: 0; }
+.col-mc-firmware { width: auto; }
+
+.badge--neutral { background: var(--color-surface2); color: var(--color-text-muted); }
+.badge--warn    { background: var(--color-alert-bg); color: var(--color-alert); }
+.mc-tab .cell-nowrap { white-space: nowrap; }
+
+/* Column headers stay in view while the page scrolls. `overflow: clip` keeps the
+   rounded corners without making the wrapper a scroll container (which would stop
+   the header sticking to the page). Narrow screens keep sideways scrolling instead. */
+@media (min-width: 1200px) {
+  .mc-tab .table-wrap.sticky-head { overflow: clip; }
+  .mc-tab .table-wrap.sticky-head > .printer-table > thead > tr { border-bottom: none; }
+  .mc-tab .table-wrap.sticky-head > .printer-table > thead > tr > th {
+    position: sticky;
+    top: var(--sticky-top, 96px);
+    z-index: 5;
+    background: var(--color-surface2);
+    box-shadow: inset 0 -2px 0 var(--color-border);
+  }
+}
+
+/* ── Reporting: reports as tabs across the top ──────────── */
+.mc-tab .reporting-layout { flex-direction: column; align-items: stretch; gap: 12px; }
+.mc-tab .report-profile-list { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border: 0; padding: 0; }
+.mc-tab #report-profile-items { display: flex; flex-wrap: wrap; }
+.mc-tab .report-profile-item {
+  height: var(--ctl-h);
+  padding: 0 12px;
+  gap: 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 0;
+  margin-left: -1px;
+  background: var(--color-surface);
+  font-size: var(--fs-body);
+  font-weight: 500;
+}
+.mc-tab .report-profile-item:first-child { margin-left: 0; border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
+.mc-tab .report-profile-item:last-child  { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.mc-tab .report-profile-item:only-child  { border-radius: var(--radius-sm); }
+.mc-tab .report-profile-item:hover { background: var(--color-surface2); }
+.mc-tab .report-profile-item--active,
+.mc-tab .report-profile-item--active:hover { background: var(--color-primary); border-color: var(--color-primary); color: #fff; position: relative; }
+.mc-tab .report-profile-item-name { flex: none; }
+.mc-tab .report-detail-panel { display: flex; flex-direction: column; gap: 12px; }
+.mc-tab .report-hint { margin: 0; flex: 1 1 240px; }
+
+/* ── Zebra Updates ──────────────────────────────────────── */
+.mc-tab .zu-section { margin-top: 8px; }
+#zu-dev-more { text-align: center; }

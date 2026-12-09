@@ -14,18 +14,23 @@
   // Header DOM refs (shared)
   let elLastUpdated, elCountdown, elRefreshBtn, elRefreshIndicator, elHeaderSubtitle;
 
+  // The line under the site name. The site name is the same on every tab, so the
+  // MobiControl tabs lead with the system they belong to.
   const TAB_SUBTITLES = {
     connect:      'Printer Monitoring Dashboard',
-    mobicontrol:  'MDM Device Dashboard',
-    advsettings:  'Group Advanced Settings',
-    mcapps:       'App Management — By App',
-    profiles:     'Profile Detail',
-    apppolicies:  'App Management — By Policy',
+    mobicontrol:  'MobiControl - Devices',
+    advsettings:  'MobiControl - Group Advanced Settings',
+    mcapps:       'MobiControl - App Management - By App',
+    profiles:     'MobiControl - Profiles',
+    apppolicies:  'MobiControl - App Management - By Policy',
     ping:         'RFID Reader Status',
     portals:      'Portal Availability Monitor',
-    reporting:    'Device Reports',
-    zebraupdates: 'Zebra OS / LifeGuard Updates',
+    reporting:    'MobiControl - Reports',
+    zebraupdates: 'MobiControl - Zebra OS / LifeGuard Updates',
   };
+
+  // Shown next to "Next refresh" on tabs that only reload on demand.
+  const NO_AUTO_REFRESH = 'Off';
 
   // ─── Tab switching ───────────────────────────────────────────────────────────
 
@@ -79,22 +84,22 @@
       elCountdown.textContent   = portalsTab.autoEnabled && secsLeft != null ? fmtPingCd(secsLeft) : '—';
       elLastUpdated.textContent = portalsTab.lastRunText || '—';
     } else if (name === 'advsettings') {
-      elCountdown.textContent   = 'No auto-refresh';
+      elCountdown.textContent   = NO_AUTO_REFRESH;
       elLastUpdated.textContent = mcAdvLastUpdatedText || 'Not loaded yet';
     } else if (name === 'mcapps') {
-      elCountdown.textContent   = 'No auto-refresh';
+      elCountdown.textContent   = NO_AUTO_REFRESH;
       elLastUpdated.textContent = mcAppsLastUpdatedText || 'Not loaded yet';
     } else if (name === 'profiles') {
-      elCountdown.textContent   = 'No auto-refresh';
+      elCountdown.textContent   = NO_AUTO_REFRESH;
       elLastUpdated.textContent = profilesTab.lastUpdatedText || 'Not loaded yet';
     } else if (name === 'apppolicies') {
-      elCountdown.textContent   = 'No auto-refresh';
+      elCountdown.textContent   = NO_AUTO_REFRESH;
       elLastUpdated.textContent = appPoliciesTab.lastUpdatedText || 'Not loaded yet';
     } else if (name === 'reporting') {
-      elCountdown.textContent   = 'No auto-refresh';
+      elCountdown.textContent   = NO_AUTO_REFRESH;
       elLastUpdated.textContent = activeState().lastUpdatedText || 'Not loaded yet';
     } else if (name === 'zebraupdates') {
-      elCountdown.textContent   = 'No auto-refresh';
+      elCountdown.textContent   = NO_AUTO_REFRESH;
       elLastUpdated.textContent = zebraTab.lastUpdatedText || 'Not loaded yet';
     } else {
       const st = name === 'connect' ? connect : mc;
@@ -148,6 +153,72 @@
     return '<span class="badge badge--offline"><span class="badge-dot"></span>Offline</span>';
   }
 
+  // ─── Shared display helpers for the MobiControl tabs ─────────────────────────
+  // One place each for dates, platform names and status pills, so every tab
+  // shows the same thing the same way.
+
+  const DATE_FMT = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+  // Accepts a Date, an ISO timestamp or a plain YYYY-MM-DD date. A plain date is a
+  // calendar day, so it is built in local time (parsing it as UTC can shift it a day).
+  function parseWhen(value) {
+    if (value instanceof Date) return isNaN(value) ? null : value;
+    if (!value) return null;
+    const m = DATE_ONLY_RE.exec(String(value));
+    const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(value);
+    return isNaN(d) ? null : d;
+  }
+
+  // "5 min ago" for anything in the last 24 hours, otherwise "Nov 18, 2026".
+  function fmtWhen(value) {
+    const d = parseWhen(value);
+    if (!d) return '';
+    if (DATE_ONLY_RE.test(String(value))) return DATE_FMT.format(d);
+    const diff = Math.floor((Date.now() - d.getTime()) / 1000);
+    if (diff >= 0 && diff < 86400) {
+      if (diff < 60)   return diff + 's ago';
+      if (diff < 3600) return Math.floor(diff / 60) + ' min ago';
+      const hrs = Math.floor(diff / 3600);
+      return hrs + ' hr' + (hrs !== 1 ? 's' : '') + ' ago';
+    }
+    return DATE_FMT.format(d);
+  }
+
+  // Table-cell version of fmtWhen: the exact timestamp shows on hover.
+  function whenHtml(value) {
+    const d = parseWhen(value);
+    if (!d) return '<span class="cell-na">—</span>';
+    const full = DATE_ONLY_RE.test(String(value)) ? DATE_FMT.format(d) : d.toLocaleString();
+    return `<span title="${esc(full)}">${esc(fmtWhen(value))}</span>`;
+  }
+
+  // MobiControl's API names ("AndroidPlus", "AppleIOS", "InternalApplication") → plain words.
+  const PLATFORM_LABELS = {
+    androidplus: 'Android', android: 'Android', androidenterprise: 'Android', androidwork: 'Android',
+    apple: 'Apple', appleios: 'iOS', ios: 'iOS',
+    applemac: 'macOS', applemacuser: 'macOS', applemacdevice: 'macOS', macos: 'macOS',
+    windows: 'Windows', windowsmodern: 'Windows', linux: 'Linux',
+    internalapplication: 'Enterprise', enterprise: 'Enterprise',
+  };
+
+  function platformLabel(raw) {
+    if (!raw) return '';
+    return PLATFORM_LABELS[String(raw).toLowerCase().replace(/[^a-z]/g, '')] || String(raw);
+  }
+
+  function buildPlatformBadge(platform) {
+    if (!platform) return '<span class="cell-na">—</span>';
+    return `<span class="badge badge--neutral">${esc(platformLabel(platform))}</span>`;
+  }
+
+  // Assigned / Disabled / Draft pill used by the Profiles and App Policy lists.
+  function buildAssignmentPill(status) {
+    if (!status) return '<span class="cell-na">—</span>';
+    const cls = status === 'Assigned' ? 'badge--online' : status === 'Draft' ? 'badge--warn' : 'badge--neutral';
+    return `<span class="badge ${cls}">${esc(status)}</span>`;
+  }
+
   function buildBatteryCell(battery) {
     if (battery === null || battery === undefined) return '<span class="battery-na">—</span>';
     const pct = parseFloat(battery);
@@ -161,25 +232,58 @@
   //   View & Column Management (shared across tabs)
   // ═══════════════════════════════════════════════════════════════════════════
 
-  // Generic CSV download helper
+  // ── CSV export (shared by every tab) ───────────────────────────────────────
+
+  // One CSV cell. Numbers are written as they are, so 0 stays 0. Text that Excel
+  // would run as a formula (it starts with = + - or @) gets a leading apostrophe,
+  // and text holding a comma, quote or line break is quoted.
+  function csvCell(value) {
+    if (value === null || value === undefined) return '';
+    let s = String(value);
+    if (typeof value !== 'number' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+
   function downloadCsvData(filename, headers, rows) {
-    const lines = [headers.join(',')];
-    rows.forEach((row) => {
-      lines.push(row.map((cell) => {
-        const str = String(cell || '');
-        if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-          return `"${str.replace(/"/g, '""')}"`;
-        }
-        return str;
-      }).join(','));
-    });
-    const blob = new Blob([lines.join('\r\n')], { type: 'text/csv' });
+    const lines = [headers, ...rows].map((row) => row.map(csvCell).join(','));
+    // The leading marker tells Excel the file is UTF-8, so characters like "–" survive.
+    const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // Dates in exports are local time as "2026-12-08 14:05" (date-only values stay
+  // "2026-12-08"), which Excel reads as a real date and sorts correctly.
+  function csvDateTime(value) {
+    const d = parseWhen(value);
+    if (!d) return '';
+    const two = (n) => String(n).padStart(2, '0');
+    const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+    return DATE_ONLY_RE.test(String(value)) ? day : `${day} ${two(d.getHours())}:${two(d.getMinutes())}`;
+  }
+
+  // The label of a filter dropdown's current choice, or '' when it is on "All".
+  function filterLabel(selectEl) {
+    return selectEl && selectEl.value ? selectEl.options[selectEl.selectedIndex].text.trim() : '';
+  }
+
+  // Export file names say what is in the file: <base>-<filters>-<date>.csv, e.g.
+  // mobicontrol-devices-Android-Offline-2026-12-08.csv. No filter reads "all". A
+  // search adds "filtered"; the search text itself stays out of the name.
+  function exportFileName(base, filters, searched) {
+    const slug = (p) => String(p).trim().replace(/\s*-\s*/g, '-').replace(/[^A-Za-z0-9.-]+/g, '_').replace(/^_+|_+$/g, '');
+    const parts = (filters || []).map((p) => (p ? slug(p) : '')).filter(Boolean);
+    if (!parts.length) parts.push('all');
+    if (searched) parts.push('filtered');
+    // Local calendar date: toISOString() is UTC and rolls to tomorrow in the evening.
+    parts.push(csvDateTime(new Date()).slice(0, 10));
+    return `${slug(base)}-${parts.join('-')}.csv`;
   }
 
   // Generic view management
@@ -217,6 +321,8 @@
       cb.addEventListener('change', () => {
         if (cb.checked) hiddenColsSet.delete(cb.dataset.col);
         else hiddenColsSet.add(cb.dataset.col);
+        // A column toggled by hand is no longer auto-hidden or auto-shown.
+        if (scope === 'mobicontrol') { mcAuto.touched.add(cb.dataset.col); mcAuto.hidden.delete(cb.dataset.col); }
         // Trigger re-render based on scope
         if (scope === 'connect') renderConnectTable();
         else if (scope === 'mobicontrol') renderMcTable();
@@ -826,8 +932,306 @@
     notesCache:     {}, // { [deviceId]: { status: 'loading'|'loaded'|'error', notes, error } }
     tagsCache:      {}, // { [deviceId]: { status: 'loading'|'loaded'|'error', tags, error } }
     tagCatalog:     [], // [{ key, label, color }] — fixed list from /api/mc/tags
-    compareIds:     [], // up to 2 device ids selected for comparison
+    compareIds:     [], // device ids ticked for comparison; the first is the reference
   };
+
+  // Device table columns, in table order. The compare checkbox is always shown,
+  // so it is left out of the Columns menu (MC_TOGGLE_COLUMNS).
+  const MC_COLUMNS = [
+    { key: 'compare', label: 'Compare' },
+    { key: 'name', label: 'Name' },
+    { key: 'tags', label: 'Tags' },
+    { key: 'platform', label: 'Platform' },
+    { key: 'model', label: 'Model' },
+    { key: 'group', label: 'Group' },
+    { key: 'status', label: 'Status' },
+    { key: 'osVersion', label: 'OS Version' },
+    { key: 'firmware', label: 'Firmware' },
+    { key: 'lastCheckIn', label: 'Last Check-in' },
+    { key: 'userName', label: 'User' },
+    { key: 'compliance', label: 'Compliance' },
+  ];
+  const MC_TOGGLE_COLUMNS = MC_COLUMNS.filter((c) => c.key !== 'compare');
+
+  // What each column writes to the CSV export, keyed like MC_TOGGLE_COLUMNS.
+  const MC_EXPORT_VALUES = {
+    name:        (d) => d.name || '',
+    tags:        (d) => (d.tags || []).map((t) => getTagDef(t).label).join('; '),
+    platform:    (d) => platformLabel(d.platform),
+    model:       (d) => d.model || '',
+    group:       (d) => d.group || '',
+    status:      (d) => d.status || '',
+    osVersion:   (d) => d.osVersion || '',
+    firmware:    (d) => d.firmware || '',
+    lastCheckIn: (d) => csvDateTime(d.lastCheckIn),
+    userName:    (d) => d.userName || '',
+    compliance:  (d) => d.compliance || '',
+  };
+
+  // Columns that tell you nothing right now are hidden automatically: blank for
+  // every device (Tags, User), the same everywhere (Compliance when the whole
+  // fleet is compliant), or nearly so (Platform when 90%+ is one platform). They
+  // come back on their own when that stops being true. `hidden` is what this
+  // logic hid; `touched` is what the user set by hand, which is never overridden.
+  const mcAuto = { hidden: new Set(), touched: new Set() };
+  const MC_PLATFORM_DOMINANT = 0.9;
+
+  function mcAutoHideColumns() {
+    const devs = mc.devices;
+    if (!devs.length) return;
+    const platformCounts = {};
+    devs.forEach((d) => { platformCounts[d.platform] = (platformCounts[d.platform] || 0) + 1; });
+    const uninformative = {
+      tags:       devs.every((d) => !(d.tags || []).length),
+      userName:   devs.every((d) => !d.userName),
+      compliance: devs.every((d) => d.compliance === 'Compliant'),
+      platform:   Math.max(...Object.values(platformCounts)) / devs.length >= MC_PLATFORM_DOMINANT,
+    };
+    const hidden = viewStates.mobicontrol.hidden;
+    let changed = false;
+    Object.keys(uninformative).forEach((key) => {
+      if (mcAuto.touched.has(key)) return;
+      if (uninformative[key] && !hidden.has(key)) {
+        hidden.add(key); mcAuto.hidden.add(key); changed = true;
+      } else if (!uninformative[key] && mcAuto.hidden.has(key)) {
+        hidden.delete(key); mcAuto.hidden.delete(key); changed = true;
+      }
+    });
+    if (changed) renderColumnsDropdown('mobicontrol', MC_TOGGLE_COLUMNS, hidden);
+  }
+
+  // ─── Platform switch (Devices tab) ───────────────────────────────────────────
+  // MobiControl reports iPads, iPhones and Macs all as "Apple", so the platform
+  // a device is shown under is worked out here (same model test as the server's
+  // device audit). Only platforms that have devices get a button.
+  const MC_PLATFORMS = [
+    { key: 'android', label: 'Android' },
+    { key: 'ios',     label: 'iOS' },
+    { key: 'macos',   label: 'macOS' },
+    { key: 'windows', label: 'Windows' },
+    { key: 'other',   label: 'Other' },
+  ];
+
+  function mcPlatformKey(d) {
+    const p = String(d.platform || '').toLowerCase();
+    if (p.includes('android')) return 'android';
+    if (p.includes('mac')) return 'macos';
+    if (p.includes('apple') || p.includes('ios')) return /\bmac/i.test(d.model || '') ? 'macos' : 'ios';
+    if (p.includes('windows')) return 'windows';
+    return 'other';
+  }
+
+  // Saved views made before the switch stored MobiControl's own name ("AndroidPlus").
+  function mcPlatformKeyFromSaved(value) {
+    if (!value) return '';
+    return MC_PLATFORMS.some((p) => p.key === value) ? value : mcPlatformKey({ platform: value });
+  }
+
+  function mcPlatformCounts() {
+    const counts = {};
+    mc.devices.forEach((d) => { const k = mcPlatformKey(d); counts[k] = (counts[k] || 0) + 1; });
+    return counts;
+  }
+
+  // The devices the summary cards describe: the whole fleet, or one platform.
+  function mcPlatformDevices() {
+    const key = mc.el.filterPlatform.value;
+    return key ? mc.devices.filter((d) => mcPlatformKey(d) === key) : mc.devices;
+  }
+
+  function populateMcPlatformSelect() {
+    const sel     = mc.el.filterPlatform;
+    const current = sel.value;
+    const counts  = mcPlatformCounts();
+    const first   = sel.options[0]; // "All Platforms"
+    sel.innerHTML = '';
+    sel.appendChild(first);
+    MC_PLATFORMS.filter((p) => counts[p.key]).forEach((p) => {
+      const opt = document.createElement('option');
+      opt.value = p.key; opt.textContent = p.label;
+      sel.appendChild(opt);
+    });
+    sel.value = counts[current] ? current : '';
+  }
+
+  function renderMcPlatformSwitch() {
+    const bar = document.getElementById('mc-platform-bar');
+    const total = mc.devices.length;
+    bar.classList.toggle('hidden', total === 0);
+    if (!total) return;
+
+    const counts  = mcPlatformCounts();
+    const active  = mc.el.filterPlatform.value;
+    const present = MC_PLATFORMS.filter((p) => counts[p.key]);
+
+    const chip = (key, label, count) => `
+      <button type="button" class="platform-chip platform-chip--${key || 'all'}${active === key ? ' is-active' : ''}"
+              data-platform="${key}" aria-pressed="${active === key}">
+        <span class="platform-dot"></span>${esc(label)}
+        <span class="platform-count">${count}</span>
+      </button>`;
+    document.getElementById('mc-platform-switch').innerHTML =
+      chip('', 'All', total) + present.map((p) => chip(p.key, p.label, counts[p.key])).join('');
+
+    // One coloured segment per platform, sized by its share of the fleet.
+    document.getElementById('mc-platform-meter').innerHTML = present.map((p) => {
+      const n   = counts[p.key];
+      const pct = (n / total) * 100;
+      const dim = active && active !== p.key ? ' is-dim' : '';
+      const tip = `${p.label}: ${n} device${n !== 1 ? 's' : ''} (${pct < 1 ? '<1' : Math.round(pct)}%)`;
+      return `<span class="platform-seg platform-chip--${p.key}${dim}" style="flex-grow:${n}" title="${esc(tip)}"></span>`;
+    }).join('');
+  }
+
+  // ─── Filters panel (Devices tab) ─────────────────────────────────────────────
+  // Status, Compliance, Group and Tag live in one panel of tick boxes. Several
+  // values can be ticked in a section (any of them matches); sections combine
+  // (all must match). The values come from the devices themselves.
+  const mcFilters = { status: new Set(), compliance: new Set(), group: new Set(), tag: new Set() };
+  // The panel is one list of filters; this is the one whose values are showing.
+  let mcFilterOpen = null;
+
+  const MC_COMPLIANCE_ORDER = ['Compliant', 'Non-Compliant', 'Unknown'];
+  const MC_FILTER_DEFS = [
+    { key: 'status', label: 'Status',
+      values: () => ['Online', 'Offline'],
+      has: (d, v) => d.status === v },
+    { key: 'compliance', label: 'Compliance',
+      values: () => {
+        const seen = [...new Set(mc.devices.map((d) => d.compliance).filter(Boolean))];
+        return [...MC_COMPLIANCE_ORDER.filter((v) => seen.includes(v)), ...seen.filter((v) => !MC_COMPLIANCE_ORDER.includes(v)).sort()];
+      },
+      has: (d, v) => d.compliance === v },
+    { key: 'group', label: 'Group', searchable: true,
+      values: () => [...new Set(mc.devices.map((d) => d.group).filter(Boolean))].sort(),
+      has: (d, v) => d.group === v },
+    { key: 'tag', label: 'Tag',
+      values: () => mc.tagCatalog.map((t) => t.key),
+      text: (v) => getTagDef(v).label,
+      has: (d, v) => (d.tags || []).includes(v) },
+  ];
+
+  function mcFilterText(def, value) { return def.text ? def.text(value) : value; }
+
+  function mcClearFilters() {
+    Object.values(mcFilters).forEach((set) => set.clear());
+  }
+
+  // Saved views: each filter is stored as a list. Views saved before the panel
+  // held a single value per filter, so a plain string is read as a list of one.
+  function mcFiltersToConfig() {
+    const cfg = {};
+    MC_FILTER_DEFS.forEach((def) => { cfg[def.key] = [...mcFilters[def.key]]; });
+    return cfg;
+  }
+
+  function mcFiltersFromConfig(cfg) {
+    MC_FILTER_DEFS.forEach((def) => {
+      const v = cfg ? cfg[def.key] : null;
+      mcFilters[def.key] = new Set(Array.isArray(v) ? v : v ? [v] : []);
+    });
+  }
+
+  // Selected values as plain words, for the CSV file name.
+  function mcFilterLabels() {
+    return MC_FILTER_DEFS.flatMap((def) => [...mcFilters[def.key]].map((v) => mcFilterText(def, v)));
+  }
+
+  // Built each time the panel opens, so the counts are current. The count beside
+  // a value is how many devices on the selected platform have it.
+  function renderMcFiltersPanel() {
+    const scope = mcPlatformDevices();
+    document.getElementById('mc-filters-dropdown').innerHTML = MC_FILTER_DEFS.map((def) => {
+      const values = [...new Set([...def.values(), ...mcFilters[def.key]])];
+      const rows = values.map((v) => `
+        <label class="tab-dropdown-checkbox-item filters-option" data-text="${esc(mcFilterText(def, v).toLowerCase())}">
+          <input type="checkbox" data-filter="${def.key}" value="${esc(v)}"${mcFilters[def.key].has(v) ? ' checked' : ''}>
+          <span class="filters-option-label">${esc(mcFilterText(def, v))}</span>
+          <span class="filters-option-count">${scope.filter((d) => def.has(d, v)).length}</span>
+        </label>`).join('');
+      const open = mcFilterOpen === def.key;
+      return `
+        <div class="filters-section${open ? ' is-open' : ''}" data-section="${def.key}">
+          <button type="button" class="filters-head" aria-expanded="${open}">
+            <span class="filters-head-label">${esc(def.label)}</span>
+            <span class="filters-head-value${mcFilters[def.key].size ? ' has-value' : ''}">${esc(mcFilterSummaryText(def))}</span>
+            <span class="tab-chevron">▾</span>
+          </button>
+          <div class="filters-body">
+            ${def.searchable ? `<input type="search" class="filter-input filters-narrow" placeholder="Type to narrow…" aria-label="Narrow ${esc(def.label)} list">` : ''}
+            <div class="filters-options">${rows || '<div class="tab-dropdown-empty">None available</div>'}</div>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  // What a collapsed row says about its filter: "Any", the one value, or a count.
+  function mcFilterSummaryText(def) {
+    const picked = [...mcFilters[def.key]];
+    if (!picked.length) return 'Any';
+    return picked.length === 1 ? mcFilterText(def, picked[0]) : `${picked.length} selected`;
+  }
+
+  // The count on the Filters button and the removable chips under the toolbar.
+  function renderMcFilterSummary() {
+    const total   = Object.values(mcFilters).reduce((n, set) => n + set.size, 0);
+    const countEl = document.getElementById('mc-filters-count');
+    countEl.textContent = total;
+    countEl.classList.toggle('hidden', total === 0);
+    document.getElementById('mc-filters-btn').classList.toggle('btn--filters-on', total > 0);
+
+    const chipsEl = document.getElementById('mc-active-filters');
+    chipsEl.classList.toggle('hidden', total === 0);
+    chipsEl.innerHTML = MC_FILTER_DEFS.flatMap((def) => [...mcFilters[def.key]].map((v) => `
+      <span class="filter-chip">
+        <span class="filter-chip-key">${esc(def.label)}</span>${esc(mcFilterText(def, v))}
+        <button type="button" class="filter-chip-remove" data-filter="${def.key}" data-value="${esc(v)}"
+                aria-label="Remove ${esc(def.label)} filter ${esc(mcFilterText(def, v))}">✕</button>
+      </span>`)).join('');
+  }
+
+  function initMcFilters() {
+    const panel = document.getElementById('mc-filters-dropdown');
+    document.getElementById('mc-filters-btn').addEventListener('click', renderMcFiltersPanel);
+    setupDropdown('mc-filters-btn', 'mc-filters-dropdown');
+
+    panel.addEventListener('change', (ev) => {
+      const cb = ev.target.closest('input[data-filter]');
+      if (!cb) return;
+      if (cb.checked) mcFilters[cb.dataset.filter].add(cb.value);
+      else mcFilters[cb.dataset.filter].delete(cb.value);
+      const def   = MC_FILTER_DEFS.find((d) => d.key === cb.dataset.filter);
+      const value = cb.closest('.filters-section').querySelector('.filters-head-value');
+      value.textContent = mcFilterSummaryText(def);
+      value.classList.toggle('has-value', mcFilters[def.key].size > 0);
+      renderMcTable();
+    });
+    // Clicking a filter's row shows its values and tucks the others away.
+    panel.addEventListener('click', (ev) => {
+      const head = ev.target.closest('.filters-head');
+      if (!head) return;
+      const key = head.closest('.filters-section').dataset.section;
+      mcFilterOpen = mcFilterOpen === key ? null : key;
+      panel.querySelectorAll('.filters-section').forEach((sec) => {
+        const open = sec.dataset.section === mcFilterOpen;
+        sec.classList.toggle('is-open', open);
+        sec.querySelector('.filters-head').setAttribute('aria-expanded', open);
+      });
+    });
+    panel.addEventListener('input', (ev) => {
+      if (!ev.target.classList.contains('filters-narrow')) return;
+      const term = ev.target.value.trim().toLowerCase();
+      ev.target.closest('.filters-section').querySelectorAll('.filters-option').forEach((row) => {
+        row.classList.toggle('hidden', !!term && !row.dataset.text.includes(term));
+      });
+    });
+    document.getElementById('mc-active-filters').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.filter-chip-remove');
+      if (!btn) return;
+      mcFilters[btn.dataset.filter].delete(btn.dataset.value);
+      renderMcTable();
+    });
+  }
 
   function initMobiControl() {
     const e = mc.el;
@@ -839,10 +1243,6 @@
     e.statNonCompliant  = document.getElementById('stat-mc-noncompliant');
     e.filterSearch      = document.getElementById('mc-filter-search');
     e.filterPlatform    = document.getElementById('mc-filter-platform');
-    e.filterStatus      = document.getElementById('mc-filter-status');
-    e.filterCompliance  = document.getElementById('mc-filter-compliance');
-    e.filterGroup       = document.getElementById('mc-filter-group');
-    e.filterTag         = document.getElementById('mc-filter-tag');
     e.btnClear          = document.getElementById('mc-clear-filters');
     e.tableBody         = document.getElementById('mc-table-body');
     e.noResults         = document.getElementById('mc-no-results');
@@ -850,22 +1250,22 @@
     e.tableHeaders      = document.querySelectorAll('#mc-table th[data-sort-mc]');
     e.compareBtn        = document.getElementById('mc-compare-btn');
     e.compareBtn.addEventListener('click', () => {
-      if (mc.compareIds.length === 2) openDeviceCompareModal(mc.compareIds[0], mc.compareIds[1]);
+      if (mc.compareIds.length >= 2) openDeviceCompare(mc.compareIds);
     });
 
     e.filterSearch.addEventListener('input', renderMcTable);
     e.filterPlatform.addEventListener('change', renderMcTable);
-    e.filterStatus.addEventListener('change', renderMcTable);
-    e.filterCompliance.addEventListener('change', renderMcTable);
-    e.filterGroup.addEventListener('change', renderMcTable);
-    e.filterTag.addEventListener('change', renderMcTable);
+    document.getElementById('mc-platform-switch').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-platform]');
+      if (!btn) return;
+      e.filterPlatform.value = btn.dataset.platform;
+      renderMcTable();
+    });
+    initMcFilters();
     e.btnClear.addEventListener('click', () => {
       e.filterSearch.value     = '';
       e.filterPlatform.value   = '';
-      e.filterStatus.value     = '';
-      e.filterCompliance.value = '';
-      e.filterGroup.value      = '';
-      e.filterTag.value        = '';
+      mcClearFilters();
       renderMcTable();
     });
 
@@ -886,41 +1286,22 @@
     });
 
     // Column and view management for MobiControl
-    const mcColumns = [
-      { key: 'name', label: 'Name' },
-      { key: 'tags', label: 'Tags' },
-      { key: 'platform', label: 'Platform' },
-      { key: 'model', label: 'Model' },
-      { key: 'group', label: 'Group' },
-      { key: 'status', label: 'Status' },
-      { key: 'osVersion', label: 'OS Version' },
-      { key: 'firmware', label: 'Firmware' },
-      { key: 'lastCheckIn', label: 'Last Check-in' },
-      { key: 'userName', label: 'User' },
-      { key: 'compliance', label: 'Compliance' },
-    ];
-    renderColumnsDropdown('mobicontrol', mcColumns, viewStates.mobicontrol.hidden);
+    renderColumnsDropdown('mobicontrol', MC_TOGGLE_COLUMNS, viewStates.mobicontrol.hidden);
 
     const mcCsvBtn = document.getElementById('mc-csv-btn');
     if (mcCsvBtn) {
+      // Exports what is on screen: the filtered rows, in the sort shown, with the
+      // columns ticked in Columns. Serial and IP have no column to tick, so they
+      // are always added at the end.
       mcCsvBtn.addEventListener('click', () => {
-        const headers = ['Name', 'Tags', 'Platform', 'Model', 'Group', 'Status', 'OS Version', 'Firmware', 'Last Check-in', 'User', 'Compliance', 'Serial', 'IP'];
-        const rows = mc.devices.map((d) => [
-          d.name || '',
-          (d.tags || []).map((t) => getTagDef(t).label).join('; '),
-          d.platform || '',
-          d.model || '',
-          d.group || '',
-          d.status || '',
-          d.osVersion || '',
-          d.firmware || '',
-          d.lastCheckIn ? new Date(d.lastCheckIn).toLocaleString() : '',
-          d.userName || '',
-          d.compliance || '',
-          d.serial || '',
-          d.ip || '',
-        ]);
-        downloadCsvData('mobicontrol-devices.csv', headers, rows);
+        const hidden  = viewStates.mobicontrol.hidden;
+        const cols    = MC_TOGGLE_COLUMNS.filter((c) => !hidden.has(c.key));
+        const devices = sortMcDevices(filterMcDevices(mc.devices));
+        const headers = [...cols.map((c) => c.label), 'Serial', 'IP'];
+        const rows    = devices.map((d) => [...cols.map((c) => MC_EXPORT_VALUES[c.key](d)), d.serial || '', d.ip || '']);
+        const f = mc.el;
+        const filters = [filterLabel(f.filterPlatform), ...mcFilterLabels()];
+        downloadCsvData(exportFileName('mobicontrol-devices', filters, f.filterSearch.value.trim()), headers, rows);
       });
     }
 
@@ -930,10 +1311,7 @@
         saveView('mobicontrol', renderMcViewsMenu, () => ({
           search: mc.el.filterSearch.value,
           platform: mc.el.filterPlatform.value,
-          status: mc.el.filterStatus.value,
-          compliance: mc.el.filterCompliance.value,
-          group: mc.el.filterGroup.value,
-          tag: mc.el.filterTag.value,
+          ...mcFiltersToConfig(),
           sortKey: mc.sort.key,
           sortDir: mc.sort.dir,
           hiddenCols: [...viewStates.mobicontrol.hidden],
@@ -964,12 +1342,8 @@
     } catch (e) {
       mc.tagCatalog = [];
     }
-    if (mc.el.filterTag) {
-      const current = mc.el.filterTag.value;
-      mc.el.filterTag.innerHTML = '<option value="">All Tags</option>' +
-        mc.tagCatalog.map((t) => `<option value="${esc(t.key)}">${esc(t.label)}</option>`).join('');
-      mc.el.filterTag.value = current;
-    }
+    // Tag chips show the catalog's labels, which have only just arrived.
+    renderMcFilterSummary();
   }
 
   function buildMcTagChipsReadonly(tags) {
@@ -1096,7 +1470,7 @@
 
     const defaultRow = `
       <button type="button" class="tab-dropdown-item ${viewStates.mobicontrol.activeId === null ? 'tab-dropdown-item--active' : ''}" data-mc-view-default>
-        <span class="tab-dropdown-item-dot"></span>Default (all columns)
+        <span class="tab-dropdown-item-dot"></span>Default
       </button>`;
 
     if (!viewStates.mobicontrol.views.length) {
@@ -1117,26 +1491,15 @@
       defaultBtn.addEventListener('click', () => {
         mc.el.filterSearch.value = '';
         mc.el.filterPlatform.value = '';
-        mc.el.filterStatus.value = '';
-        mc.el.filterCompliance.value = '';
-        mc.el.filterGroup.value = '';
-        mc.el.filterTag.value = '';
+        mcClearFilters();
         viewStates.mobicontrol.hidden.clear();
+        // Back to automatic: renderMcTable() re-hides whatever is uninformative.
+        mcAuto.hidden.clear();
+        mcAuto.touched.clear();
         mc.sort = { key: null, dir: 'asc' };
         viewStates.mobicontrol.activeId = null;
-        renderColumnsDropdown('mobicontrol', [
-          { key: 'name', label: 'Name' },
-          { key: 'tags', label: 'Tags' },
-          { key: 'platform', label: 'Platform' },
-          { key: 'model', label: 'Model' },
-          { key: 'group', label: 'Group' },
-          { key: 'status', label: 'Status' },
-          { key: 'osVersion', label: 'OS Version' },
-          { key: 'firmware', label: 'Firmware' },
-          { key: 'lastCheckIn', label: 'Last Check-in' },
-          { key: 'userName', label: 'User' },
-          { key: 'compliance', label: 'Compliance' },
-        ], viewStates.mobicontrol.hidden);
+        renderColumnsDropdown('mobicontrol', MC_TOGGLE_COLUMNS, viewStates.mobicontrol.hidden);
+        updateMcSortHeaders();
         renderMcViewsMenu();
         renderMcTable();
         document.getElementById('mobicontrol-views-dropdown').classList.add('hidden');
@@ -1148,27 +1511,15 @@
         const view = viewStates.mobicontrol.views.find((v) => String(v.id) === btn.dataset.mcViewId);
         if (!view) return;
         mc.el.filterSearch.value = view.config.search || '';
-        mc.el.filterPlatform.value = view.config.platform || '';
-        mc.el.filterStatus.value = view.config.status || '';
-        mc.el.filterCompliance.value = view.config.compliance || '';
-        mc.el.filterGroup.value = view.config.group || '';
-        mc.el.filterTag.value = view.config.tag || '';
+        mc.el.filterPlatform.value = mcPlatformKeyFromSaved(view.config.platform);
+        mcFiltersFromConfig(view.config);
         viewStates.mobicontrol.hidden = new Set(view.config.hiddenCols || []);
+        // A saved view's columns are shown exactly as saved, with no auto-hiding.
+        mcAuto.hidden.clear();
+        mcAuto.touched = new Set(MC_TOGGLE_COLUMNS.map((c) => c.key));
         mc.sort = { key: view.config.sortKey || null, dir: view.config.sortDir || 'asc' };
         viewStates.mobicontrol.activeId = String(view.id);
-        renderColumnsDropdown('mobicontrol', [
-          { key: 'name', label: 'Name' },
-          { key: 'tags', label: 'Tags' },
-          { key: 'platform', label: 'Platform' },
-          { key: 'model', label: 'Model' },
-          { key: 'group', label: 'Group' },
-          { key: 'status', label: 'Status' },
-          { key: 'osVersion', label: 'OS Version' },
-          { key: 'firmware', label: 'Firmware' },
-          { key: 'lastCheckIn', label: 'Last Check-in' },
-          { key: 'userName', label: 'User' },
-          { key: 'compliance', label: 'Compliance' },
-        ], viewStates.mobicontrol.hidden);
+        renderColumnsDropdown('mobicontrol', MC_TOGGLE_COLUMNS, viewStates.mobicontrol.hidden);
         updateMcSortHeaders();
         renderMcViewsMenu();
         renderMcTable();
@@ -1197,15 +1548,13 @@
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'tab-dropdown-item';
-    saveBtn.textContent = '💾 Save Current View';
+    saveBtn.textContent = 'Save current view';
     saveBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       saveView('mobicontrol', renderMcViewsMenu, () => ({
         search: mc.el.filterSearch.value,
         platform: mc.el.filterPlatform.value,
-        status: mc.el.filterStatus.value,
-        compliance: mc.el.filterCompliance.value,
-        group: mc.el.filterGroup.value,
+        ...mcFiltersToConfig(),
         sortKey: mc.sort.key,
         sortDir: mc.sort.dir,
         hiddenCols: [...viewStates.mobicontrol.hidden],
@@ -1245,9 +1594,7 @@
         hideError(mc.el.errorBanner);
       }
 
-      updateMcSummary(data.summary);
-      populateSelectFromData(mc.el.filterGroup, mc.devices.map((d) => d.group));
-      populateSelectFromData(mc.el.filterPlatform, mc.devices.map((d) => d.platform));
+      populateMcPlatformSelect();
       populateMcAdvGroupSelect(mc.devices);
       renderMcTable();
     } catch (err) {
@@ -1258,12 +1605,16 @@
     }
   }
 
-  function updateMcSummary(s) {
-    if (!s) return;
-    mc.el.statTotal.textContent        = s.total        ?? '—';
-    mc.el.statOnline.textContent       = s.online       ?? '—';
-    mc.el.statOffline.textContent      = s.offline      ?? '—';
-    mc.el.statNonCompliant.textContent = s.nonCompliant ?? '—';
+  // The cards follow the platform switch: the whole fleet on All, otherwise just
+  // that platform. Counted the same way the server's summary is.
+  function updateMcSummary() {
+    if (!mc.devices.length) return;
+    const devs   = mcPlatformDevices();
+    const online = devs.filter((d) => d.isOnline).length;
+    mc.el.statTotal.textContent        = devs.length;
+    mc.el.statOnline.textContent       = online;
+    mc.el.statOffline.textContent      = devs.length - online;
+    mc.el.statNonCompliant.textContent = devs.filter((d) => d.compliance && d.compliance.toLowerCase().includes('non')).length;
   }
 
   function updateMcSortHeaders() {
@@ -1283,19 +1634,14 @@
   function filterMcDevices(devices) {
     const q          = mc.el.filterSearch.value.trim().toLowerCase();
     const platform   = mc.el.filterPlatform.value;
-    const status     = mc.el.filterStatus.value;
-    const compliance = mc.el.filterCompliance.value;
-    const group      = mc.el.filterGroup.value;
-    const tag        = mc.el.filterTag.value;
+    // A section with nothing ticked lets everything through; otherwise the
+    // device must match at least one ticked value in that section.
+    const active = MC_FILTER_DEFS.filter((def) => mcFilters[def.key].size);
 
     return devices.filter((d) => {
       if (q && ![d.name, d.model, d.serial, d.userName, d.ip].join(' ').toLowerCase().includes(q)) return false;
-      if (platform && d.platform !== platform) return false;
-      if (status && d.status !== status) return false;
-      if (compliance && d.compliance !== compliance) return false;
-      if (group && d.group !== group) return false;
-      if (tag && !(d.tags || []).includes(tag)) return false;
-      return true;
+      if (platform && mcPlatformKey(d) !== platform) return false;
+      return active.every((def) => [...mcFilters[def.key]].some((v) => def.has(d, v)));
     });
   }
 
@@ -1316,6 +1662,9 @@
   }
 
   function renderMcTable() {
+    renderMcPlatformSwitch();
+    updateMcSummary();
+    renderMcFilterSummary();
     const filtered = filterMcDevices(mc.devices);
     const sorted   = sortMcDevices(filtered);
     const table    = document.getElementById('mc-table');
@@ -1345,37 +1694,32 @@
         navigateToProfile(btn.dataset.profileId, btn.dataset.profileName);
       });
     });
+    mc.el.tableBody.querySelectorAll('.row-menu-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openMcRowMenu(btn, btn.dataset.deviceId);
+      });
+    });
+    renderMcRowMenu();
     mc.el.tableBody.querySelectorAll('.mc-compare-checkbox').forEach((cb) => {
       cb.addEventListener('click', (e) => e.stopPropagation());
       cb.addEventListener('change', () => toggleCompareDevice(cb.dataset.deviceId, cb.checked));
     });
 
     // Apply column visibility
-    const mcColumns = [
-      { key: 'compare', label: 'Compare' },
-      { key: 'name', label: 'Name' },
-      { key: 'tags', label: 'Tags' },
-      { key: 'platform', label: 'Platform' },
-      { key: 'model', label: 'Model' },
-      { key: 'group', label: 'Group' },
-      { key: 'status', label: 'Status' },
-      { key: 'osVersion', label: 'OS Version' },
-      { key: 'firmware', label: 'Firmware' },
-      { key: 'lastCheckIn', label: 'Last Check-in' },
-      { key: 'userName', label: 'User' },
-      { key: 'compliance', label: 'Compliance' },
-    ];
-    applyColumnVisibility('mobicontrol', 'mc-table', mcColumns);
+    mcAutoHideColumns();
+    applyColumnVisibility('mobicontrol', 'mc-table', MC_COLUMNS);
   }
 
   function toggleCompareDevice(deviceId, checked) {
     if (checked) {
-      if (!mc.compareIds.includes(deviceId) && mc.compareIds.length < 2) mc.compareIds.push(deviceId);
+      if (!mc.compareIds.includes(deviceId)) mc.compareIds.push(deviceId);
     } else {
       mc.compareIds = mc.compareIds.filter((id) => id !== deviceId);
     }
-    mc.el.compareBtn.textContent = `Compare (${mc.compareIds.length}/2)`;
-    mc.el.compareBtn.disabled = mc.compareIds.length !== 2;
+    // Two or more can be compared; the first one ticked is the reference.
+    mc.el.compareBtn.textContent = `Compare (${mc.compareIds.length})`;
+    mc.el.compareBtn.disabled = mc.compareIds.length < 2;
     renderMcTable();
   }
 
@@ -1532,6 +1876,141 @@
     return `<h4>Profiles</h4>${rows}`;
   }
 
+  // ─── Row actions menu (the ⋯ beside a device's name) ────────────────────────
+  // One menu, moved to whichever row asked for it. It sits outside the table so
+  // the 60-second refresh redrawing the rows doesn't close it. Tags here are the
+  // dashboard's own (saved locally), the same ones the detail panel edits.
+  const mcRowMenu = { el: null, deviceId: null, open: null, anchor: null };
+
+  // The other devices in the same MobiControl group (same full path, so two
+  // groups that merely share a name are not mixed).
+  function mcGroupMates(d) {
+    return mc.devices.filter((x) => x.id !== d.id && x.groupPath === d.groupPath);
+  }
+
+  function closeMcRowMenu() {
+    if (!mcRowMenu.deviceId) return;
+    mcRowMenu.deviceId = null;
+    mcRowMenu.el.classList.add('hidden');
+    document.querySelectorAll('.row-menu-btn[aria-expanded="true"]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+  }
+
+  function renderMcRowMenu() {
+    if (!mcRowMenu.deviceId) return;
+    const d = mc.devices.find((x) => x.id === mcRowMenu.deviceId);
+    if (!d) { closeMcRowMenu(); return; }
+    const tags      = d.tags || [];
+    const inCompare = mc.compareIds.includes(d.id);
+    const groupMates = mcGroupMates(d).length;
+    const tagRows   = mc.tagCatalog.map((t) => {
+      const on = tags.includes(t.key);
+      return `
+        <button type="button" class="tab-dropdown-item" data-row-tag="${esc(t.key)}" role="menuitemcheckbox" aria-checked="${on}">
+          <span class="row-menu-check">${on ? '✓' : ''}</span>
+          <span class="row-menu-swatch" style="background:${esc(t.color)}"></span>${esc(t.label)}
+        </button>`;
+    }).join('');
+    // Tags fold away like a filter does, so the menu stays short as actions are
+    // added. The row says what is applied without opening it.
+    const open    = mcRowMenu.open === 'tags';
+    const applied = tags.length === 0 ? 'None' : tags.length === 1 ? getTagDef(tags[0]).label : `${tags.length} applied`;
+    mcRowMenu.el.innerHTML = `
+      <div class="row-menu-header">
+        <span class="row-menu-caption">Device</span>
+        <span class="row-menu-name">${esc(d.name)}</span>
+      </div>
+      <div class="filters-section${open ? ' is-open' : ''}">
+        <button type="button" class="filters-head" data-row-toggle="tags" aria-expanded="${open}">
+          <span class="filters-head-label">Tags</span>
+          <span class="filters-head-value${tags.length ? ' has-value' : ''}">${esc(applied)}</span>
+          <span class="tab-chevron">▾</span>
+        </button>
+        <div class="filters-body">${tagRows || '<div class="tab-dropdown-empty">No tags defined</div>'}</div>
+      </div>
+      <div class="filters-section">
+        <button type="button" class="filters-head" data-row-action="details" role="menuitem">
+          <span class="filters-head-label">${mc.expandedId === d.id ? 'Hide details' : 'Open details and notes'}</span>
+        </button>
+      </div>
+      <div class="filters-section">
+        <button type="button" class="filters-head" data-row-action="compare" role="menuitem">
+          <span class="filters-head-label">${inCompare ? 'Remove from compare' : 'Add to compare'}</span>
+        </button>
+      </div>
+      <div class="filters-section">
+        <button type="button" class="filters-head" data-row-action="compare-group" role="menuitem"${groupMates ? '' : ' disabled'}>
+          <span class="filters-head-label">Compare with its group</span>
+          <span class="filters-head-value">${groupMates ? `${groupMates} other${groupMates === 1 ? '' : 's'}` : 'Only device'}</span>
+        </button>
+      </div>`;
+  }
+
+  function openMcRowMenu(btn, deviceId) {
+    if (!mcRowMenu.el) {
+      const el = document.createElement('div');
+      el.className = 'tab-dropdown row-menu hidden';
+      el.setAttribute('role', 'menu');
+      document.getElementById('tab-mobicontrol').appendChild(el);
+      mcRowMenu.el = el;
+
+      el.addEventListener('click', (ev) => {
+        const d = mc.devices.find((x) => x.id === mcRowMenu.deviceId);
+        const item = ev.target.closest('button');
+        if (!d || !item) return;
+        if (item.dataset.rowToggle) {
+          // Folded in place rather than redrawn: redrawing would detach the
+          // button just clicked, and the outside-click check would close the menu.
+          mcRowMenu.open = mcRowMenu.open === item.dataset.rowToggle ? null : item.dataset.rowToggle;
+          const isOpen = mcRowMenu.open !== null;
+          item.closest('.filters-section').classList.toggle('is-open', isOpen);
+          item.setAttribute('aria-expanded', isOpen);
+          positionMcRowMenu();
+          return;
+        }
+        if (item.dataset.rowTag) {
+          // Stays open so several tags can be set in one go; renderMcTable()
+          // redraws the ticks once the change is saved.
+          if ((d.tags || []).includes(item.dataset.rowTag)) removeMcDeviceTag(d.id, d.name, item.dataset.rowTag, item);
+          else addMcDeviceTag(d.id, d.name, item.dataset.rowTag, item);
+          return;
+        }
+        closeMcRowMenu();
+        if (item.dataset.rowAction === 'details') toggleMcDeviceDetail(d.id);
+        if (item.dataset.rowAction === 'compare') { toggleCompareDevice(d.id, !mc.compareIds.includes(d.id)); renderMcTable(); }
+        if (item.dataset.rowAction === 'compare-group') {
+          openDeviceCompare([d.id, ...mcGroupMates(d).map((x) => x.id)], `its group (${d.group})`);
+        }
+      });
+      document.addEventListener('click', (ev) => {
+        if (!mcRowMenu.el.contains(ev.target) && !ev.target.closest('.row-menu-btn')) closeMcRowMenu();
+      });
+      document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeMcRowMenu(); });
+      window.addEventListener('scroll', closeMcRowMenu, true);
+      window.addEventListener('resize', closeMcRowMenu);
+    }
+
+    if (mcRowMenu.deviceId === deviceId) { closeMcRowMenu(); return; }
+    closeMcRowMenu();
+    mcRowMenu.deviceId = deviceId;
+    mcRowMenu.open     = null; // every section starts folded
+    mcRowMenu.anchor   = btn.getBoundingClientRect();
+    btn.setAttribute('aria-expanded', 'true');
+    renderMcRowMenu();
+    mcRowMenu.el.classList.remove('hidden');
+    positionMcRowMenu();
+  }
+
+  // Below the ⋯ button, or above it when there isn't room. Run again whenever a
+  // section opens, since that changes the menu's height.
+  function positionMcRowMenu() {
+    const el = mcRowMenu.el;
+    const r  = mcRowMenu.anchor;
+    const h  = el.offsetHeight;
+    const w  = el.offsetWidth;
+    el.style.top  = (r.bottom + 4 + h > window.innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4) + 'px';
+    el.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+  }
+
   function buildMcRow(d) {
     const tr = document.createElement('tr');
     tr.dataset.deviceId = d.id;
@@ -1540,10 +2019,10 @@
     if (d.compliance && d.compliance.toLowerCase().includes('non')) tr.classList.add('row-alert');
 
     const isChecked = mc.compareIds.includes(d.id);
-    const checkboxDisabled = !isChecked && mc.compareIds.length >= 2;
     tr.innerHTML = [
-      `<td><input type="checkbox" class="mc-compare-checkbox" data-device-id="${esc(d.id)}" ${isChecked ? 'checked' : ''} ${checkboxDisabled ? 'disabled' : ''} aria-label="Select ${esc(d.name)} for comparison" /></td>`,
-      `<td><span class="cell-name">${esc(d.name) || '<span class="cell-na">—</span>'}</span></td>`,
+      `<td><input type="checkbox" class="mc-compare-checkbox" data-device-id="${esc(d.id)}" ${isChecked ? 'checked' : ''} aria-label="Select ${esc(d.name)} for comparison" /></td>`,
+      `<td><div class="cell-name-wrap"><span class="cell-name">${esc(d.name) || '<span class="cell-na">—</span>'}</span>` +
+        `<button type="button" class="row-menu-btn" data-device-id="${esc(d.id)}" aria-haspopup="true" aria-expanded="${mcRowMenu.deviceId === d.id}" aria-label="Actions for ${esc(d.name)}" title="Actions">⋯</button></div></td>`,
       `<td class="cell-tags">${buildMcTagChipsReadonly(d.tags)}</td>`,
       `<td>${buildPlatformBadge(d.platform)}</td>`,
       `<td><span class="cell-model" title="${esc(d.model)}">${esc(d.model) || '<span class="cell-na">—</span>'}</span></td>`,
@@ -1553,7 +2032,7 @@
       `<td>${buildStatusBadge(d.isOnline)}</td>`,
       `<td class="cell-os">${esc(d.osVersion) || '<span class="cell-na">—</span>'}</td>`,
       `<td class="cell-firmware" title="${esc(d.firmware)}">${esc(d.firmware) || '<span class="cell-na">—</span>'}</td>`,
-      `<td class="cell-lastseen">${d.lastCheckIn ? relativeTime(new Date(d.lastCheckIn)) : '<span class="cell-na">—</span>'}</td>`,
+      `<td class="cell-lastseen">${whenHtml(d.lastCheckIn)}</td>`,
       `<td class="cell-mc-user">${esc(d.userName) || '<span class="cell-na">—</span>'}</td>`,
       `<td>${buildComplianceBadge(d.compliance)}</td>`,
     ].join('');
@@ -1657,23 +2136,6 @@
     wireMcTagsControls(tr, deviceId, deviceName);
 
     return tr;
-  }
-
-  const PLATFORM_COLORS = {
-    android: { bg: '#dcfce7', color: '#15803d' },
-    ios:     { bg: '#dbeafe', color: '#1d4ed8' },
-    windows: { bg: '#e0f2fe', color: '#0369a1' },
-    macos:   { bg: '#f3e8ff', color: '#7e22ce' },
-    linux:   { bg: '#fef9c3', color: '#854d0e' },
-  };
-
-  function buildPlatformBadge(platform) {
-    if (!platform) return '<span class="cell-na">—</span>';
-    const key = platform.toLowerCase().split(/[^a-z]/)[0];
-    const style = PLATFORM_COLORS[key];
-    if (style)
-      return `<span class="badge" style="background:${style.bg};color:${style.color}">${esc(platform)}</span>`;
-    return `<span class="badge badge--platform-other">${esc(platform)}</span>`;
   }
 
   function buildComplianceBadge(compliance) {
@@ -1813,11 +2275,11 @@
     noResults.classList.add('hidden');
     body.innerHTML = filtered.map((r) => `
       <tr>
-        <td>${r.family || ''}</td>
+        <td>${esc(platformLabel(r.family))}</td>
         <td>${r.SettingName || ''}</td>
         <td>${r.IsInherited ? 'Yes' : 'No'}</td>
         <td>${r.InheritsFrom || '<span class="cell-na">—</span>'}</td>
-        <td>${r.LastUpdate ? new Date(r.LastUpdate).toLocaleString() : ''}</td>
+        <td class="cell-lastseen">${whenHtml(r.LastUpdate)}</td>
         <td>${r.ConfiguredBy || '<span class="cell-na">—</span>'}</td>
       </tr>
     `).join('');
@@ -1849,6 +2311,23 @@
     { key: 'perms',    label: 'Permissions', index: 8 },
     { key: 'status',   label: 'Status',      index: 9 },
   ];
+
+  // What each column writes to the CSV export, keyed like MCAPPS_COLUMNS. These use
+  // the same lookups as the table: permissions and status are not fields on the app.
+  const MCAPPS_EXPORT_VALUES = {
+    name:     (a) => a.AppName || '',
+    platform: (a) => platformLabel(a.platform),
+    version:  (a) => a.AppVersion || '',
+    author:   (a) => a.AppAuthor || '',
+    pkg:      (a) => a.AppPackageId || '',
+    origin:   (a) => mcAppOriginLabel(a),
+    perms:    (a) => mcAppPermissions(a).length,
+    status:   (a) => {
+      if (!mcAppActiveStatusLoaded) return 'Checking';
+      const st = mcAppActiveStatus[a.ReferenceId || a.AppPackageId || ''];
+      return st && st.active ? 'Active' : 'Inactive';
+    },
+  };
 
   let mcAppsHiddenCols = new Set(); // column keys currently hidden
   let mcAppsSort = { key: null, dir: 'asc' };
@@ -1891,23 +2370,15 @@
     // CSV export for apps
     const mcappsCsvBtn = document.getElementById('mcapps-csv-btn');
     if (mcappsCsvBtn) {
+      // Exports what is on screen: the filtered rows, in the sort shown, with the
+      // columns ticked in Columns (the icon column has nothing to export).
       mcappsCsvBtn.addEventListener('click', () => {
-        const headers = ['App Name', 'Platform', 'Version', 'Author', 'Package ID', 'Origin', 'Permissions', 'Status'];
-        // Same lookups the table/sort use — _permsCount/_active are only sort keys, not fields on the app.
-        const rows = mcApps.map((a) => {
-          const st = mcAppActiveStatus[a.ReferenceId || a.AppPackageId || ''];
-          return [
-            a.AppName || '',
-            a.platform || '',
-            a.AppVersion || '',
-            a.AppAuthor || '',
-            a.AppPackageId || '',
-            mcAppOriginLabel(a),
-            mcAppPermissions(a).length,
-            !mcAppActiveStatusLoaded ? 'Checking' : (st && st.active ? 'Active' : 'Inactive'),
-          ];
-        });
-        downloadCsvData('mobicontrol-apps.csv', headers, rows);
+        const cols = MCAPPS_COLUMNS.filter((c) => MCAPPS_EXPORT_VALUES[c.key] && !mcAppsHiddenCols.has(c.key));
+        const apps = sortMcApps(filterMcApps(mcApps));
+        const name = exportFileName('mobicontrol-apps',
+          [filterLabel(document.getElementById('mcapps-source-filter'))],
+          document.getElementById('mcapps-search').value.trim());
+        downloadCsvData(name, cols.map((c) => c.label), apps.map((a) => cols.map((c) => MCAPPS_EXPORT_VALUES[c.key](a))));
       });
     }
 
@@ -2083,7 +2554,7 @@
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'tab-dropdown-item';
-    saveBtn.textContent = '💾 Save Current View';
+    saveBtn.textContent = 'Save current view';
     saveBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       saveMcAppsView();
@@ -2235,25 +2706,29 @@
     document.getElementById('stat-mcapps-macos').textContent         = macCount;
   }
 
+  // The apps left after the source filter and search box — used by the table and the CSV export.
+  function filterMcApps(apps) {
+    const term     = document.getElementById('mcapps-search').value.trim().toLowerCase();
+    const source   = document.getElementById('mcapps-source-filter').value;
+    const bySource = source ? apps.filter((a) => a._source === source) : apps;
+    if (!term) return bySource;
+    return bySource.filter((a) => {
+      const id     = a.ReferenceId || a.AppPackageId || '';
+      const active = mcAppActiveStatus[id] ? mcAppActiveStatus[id].active : false;
+      const statusText = active ? 'active' : 'inactive';
+      return (a.AppName || '').toLowerCase().includes(term) ||
+        (a.AppPackageId || '').toLowerCase().includes(term) ||
+        (a.AppAuthor || '').toLowerCase().includes(term) ||
+        statusText.includes(term);
+    });
+  }
+
   function renderMcAppsTable(apps) {
     updateMcAppsStats(apps);
 
     const body      = document.getElementById('mcapps-table-body');
     const noResults = document.getElementById('mcapps-no-results');
-    const term      = document.getElementById('mcapps-search').value.trim().toLowerCase();
-    const source    = document.getElementById('mcapps-source-filter').value;
-    const bySource  = source ? apps.filter((a) => a._source === source) : apps;
-    const filtered  = term
-      ? bySource.filter((a) => {
-          const id     = a.ReferenceId || a.AppPackageId || '';
-          const active = mcAppActiveStatus[id] ? mcAppActiveStatus[id].active : false;
-          const statusText = active ? 'active' : 'inactive';
-          return (a.AppName || '').toLowerCase().includes(term) ||
-            (a.AppPackageId || '').toLowerCase().includes(term) ||
-            (a.AppAuthor || '').toLowerCase().includes(term) ||
-            statusText.includes(term);
-        })
-      : bySource;
+    const filtered  = filterMcApps(apps);
 
     if (!apps.length) {
       noResults.classList.add('hidden');
@@ -2685,7 +3160,7 @@
   function mcAppOriginLabel(a) {
     if (a._source === 'GooglePlayStore') return 'Google Play';
     if (a._source === 'AppleAppStore') return 'App Store';
-    return a.AppOriginType || '';
+    return platformLabel(a.AppOriginType);
   }
 
   function buildMcAppRows(a) {
@@ -2701,7 +3176,7 @@
         <td>${esc(a.AppVersion) || '<span class="cell-na">—</span>'}</td>
         <td>${esc(a.AppAuthor) || '<span class="cell-na">—</span>'}</td>
         <td>${esc(a.AppPackageId) || '<span class="cell-na">—</span>'}</td>
-        <td>${esc(mcAppOriginLabel(a)) || '<span class="cell-na">—</span>'}</td>
+        <td class="cell-nowrap">${esc(mcAppOriginLabel(a)) || '<span class="cell-na">—</span>'}</td>
         <td>${perms.length}</td>
         <td>${buildAppStatusBadge(id)}</td>
       </tr>`;
@@ -3076,20 +3551,7 @@
   function downloadCsv(filename, rows) {
     if (!rows.length) return;
     const headers = Object.keys(rows[0]);
-    const escCsv = (v) => {
-      const s = v === null || v === undefined ? '' : String(v);
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
-    const lines = [headers.join(','), ...rows.map((r) => headers.map((h) => escCsv(r[h])).join(','))];
-    const blob = new Blob([lines.join('\r\n')], { type: 'text/csv' });
-    const url  = URL.createObjectURL(blob);
-    const a    = document.createElement('a');
-    a.href = url;
-    a.download = filename.replace(/[^a-z0-9-_. ]+/gi, '_');
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    downloadCsvData(filename.replace(/[^a-z0-9-_. ]+/gi, '_'), headers, rows.map((r) => headers.map((h) => r[h])));
   }
 
   // ─── Configuration Viewer modal ──────────────────────────────────────────────
@@ -3171,67 +3633,395 @@
     deviceCompareModal.el.backdrop.classList.add('hidden');
   }
 
-  async function openDeviceCompareModal(idA, idB) {
+  // Compares the first device (the reference) with the others. Up to four
+  // devices are shown side by side; more than that (a whole group) is shown as
+  // the reference against what most of the others have, so the odd one out
+  // stands out. Everything is read-only.
+  const CMP_COLUMN_LIMIT = 4;
+  const CMP_CONCURRENCY  = 6;             // MobiControl requests in flight at once
+  const CMP_CACHE_MS     = 5 * 60 * 1000;
+  const CMP_NONE         = '—';
+  const CMP_UNAVAILABLE  = 'Unavailable';
+  const cmpDeviceCache   = new Map();     // device id  → { at, data }
+  const cmpGroupCache    = new Map();     // group path → { at, settings }
+  const cmp = { ids: [], context: '', diffOnly: true, open: new Set(), sections: [], runId: 0, wired: false };
+
+  async function cmpFetchJson(url) {
+    const res  = await fetch(url);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+  }
+
+  // One device's profiles, app policies and detail. A part that fails to load
+  // comes back null and shows as "Unavailable" rather than failing the lot.
+  async function cmpLoadDevice(id) {
+    const hit = cmpDeviceCache.get(id);
+    if (hit && Date.now() - hit.at < CMP_CACHE_MS) return hit.data;
+    const base = `/api/mc/devices/${encodeURIComponent(id)}`;
+    const [profiles, policies, detail] = await Promise.allSettled([
+      cmpFetchJson(`${base}/profiles`),
+      cmpFetchJson(`${base}/appPolicies`),
+      cmpFetchJson(`${base}/detail`),
+    ]);
+    const data = {
+      profiles:    profiles.status === 'fulfilled' ? (profiles.value.profiles || []) : null,
+      appPolicies: policies.status === 'fulfilled' ? (policies.value.appPolicies || []) : null,
+      detail:      detail.status === 'fulfilled' ? (detail.value.detail || {}) : null,
+      attributes:  detail.status === 'fulfilled' ? (detail.value.customAttributes || []) : null,
+    };
+    if (data.profiles && data.appPolicies && data.detail) cmpDeviceCache.set(id, { at: Date.now(), data });
+    return data;
+  }
+
+  async function cmpLoadGroupSettings(path) {
+    const hit = cmpGroupCache.get(path);
+    if (hit && Date.now() - hit.at < CMP_CACHE_MS) return hit.settings;
+    let settings = null;
+    try {
+      settings = (await cmpFetchJson(`/api/mc/devicegroups/advanced-config?path=${encodeURIComponent(path)}`)).GroupSettings || [];
+      cmpGroupCache.set(path, { at: Date.now(), settings });
+    } catch (_) { /* shown as Unavailable */ }
+    return settings;
+  }
+
+  // Runs fn over items with at most `limit` running at once.
+  async function cmpEachLimited(items, limit, fn) {
+    let next = 0;
+    const worker = async () => { while (next < items.length) { const i = next++; await fn(items[i], i); } };
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  }
+
+  function cmpDevice(id) {
+    return mc.devices.find((d) => d.id === id) || { id, name: id };
+  }
+
+  // ids[0] is the reference device. `context` is a short phrase for the title,
+  // e.g. "its group (Picking)".
+  async function openDeviceCompare(ids, context) {
     const e = deviceCompareModal.el;
-    const deviceA = mc.devices.find((d) => d.id === idA);
-    const deviceB = mc.devices.find((d) => d.id === idB);
-    e.title.textContent = `Compare Devices — ${deviceA ? deviceA.name : idA} vs ${deviceB ? deviceB.name : idB}`;
+    if (!cmp.wired) { wireDeviceCompare(); cmp.wired = true; }
+    cmp.ids      = [...ids];
+    cmp.context  = context || '';
+    cmp.diffOnly = true;
+    cmp.open     = null; // decided after loading: sections with differences open
+    const runId  = ++cmp.runId;
+
+    e.title.textContent = cmpTitle();
     e.errorEl.classList.add('hidden');
-    e.body.innerHTML = '<div class="cell-na" style="padding:16px 0;">Loading profile comparison&hellip;</div>';
     e.backdrop.classList.remove('hidden');
+    const progress = (done) => {
+      e.body.innerHTML = `<div class="cell-na" style="padding:16px 0;">Loading device ${Math.min(done + 1, ids.length)} of ${ids.length}&hellip;</div>`;
+    };
+    progress(0);
 
     try {
-      const [resA, resB] = await Promise.all([
-        fetch(`/api/mc/devices/${encodeURIComponent(idA)}/profiles`),
-        fetch(`/api/mc/devices/${encodeURIComponent(idB)}/profiles`),
-      ]);
-      const dataA = await resA.json();
-      const dataB = await resB.json();
-      if (!resA.ok) throw new Error(dataA.error || `Request failed (${resA.status})`);
-      if (!resB.ok) throw new Error(dataB.error || `Request failed (${resB.status})`);
+      const dataById = new Map();
+      let done = 0;
+      await cmpEachLimited(cmp.ids, CMP_CONCURRENCY, async (id) => {
+        dataById.set(id, await cmpLoadDevice(id));
+        done++;
+        if (runId === cmp.runId) progress(done);
+      });
 
-      renderDeviceCompare(deviceA, deviceB, dataA.profiles || [], dataB.profiles || []);
+      // Group settings only matter when the devices sit in different groups.
+      const paths = [...new Set(cmp.ids.map((id) => cmpDevice(id).groupPath).filter(Boolean))];
+      const settingsByPath = new Map();
+      if (paths.length > 1) {
+        await cmpEachLimited(paths, CMP_CONCURRENCY, async (p) => { settingsByPath.set(p, await cmpLoadGroupSettings(p)); });
+      }
+      if (runId !== cmp.runId) return; // a newer comparison was opened meanwhile
+
+      cmp.dataById       = dataById;
+      cmp.settingsByPath = settingsByPath;
+      cmp.sections       = buildCompareSections();
+      cmp.open           = new Set(cmp.sections.filter((s) => s.diffCount).map((s) => s.key));
+      renderDeviceCompare();
     } catch (err) {
+      if (runId !== cmp.runId) return;
       e.body.innerHTML = '';
       e.errorEl.textContent = err.message;
       e.errorEl.classList.remove('hidden');
     }
   }
 
-  function renderDeviceCompare(deviceA, deviceB, profilesA, profilesB) {
-    const e = deviceCompareModal.el;
-    const byNameA = new Map(profilesA.map((p) => [p.Name, p]));
-    const byNameB = new Map(profilesB.map((p) => [p.Name, p]));
-    const allNames = [...new Set([...byNameA.keys(), ...byNameB.keys()])].sort();
+  function cmpTitle() {
+    const ref    = cmpDevice(cmp.ids[0]);
+    const others = cmp.ids.length - 1;
+    if (cmp.context) return `Compare — ${ref.name} vs ${cmp.context}`;
+    return others === 1
+      ? `Compare — ${ref.name} vs ${cmpDevice(cmp.ids[1]).name}`
+      : `Compare — ${ref.name} vs ${others} other devices`;
+  }
 
-    const rows = allNames.map((name) => {
-      const pA = byNameA.get(name);
-      const pB = byNameB.get(name);
-      const statusA = pA ? pA.Status : 'Not present';
-      const statusB = pB ? pB.Status : 'Not present';
-      const isDiff = statusA !== statusB;
+  // "FactoryResetProtectionSection" → "Factory Reset Protection"
+  function cmpConfigName(c) {
+    const raw = (c.DeviceConfigurationType && c.DeviceConfigurationType.ConfigurationType && c.DeviceConfigurationType.ConfigurationType.Name) || c.Name || 'Configuration';
+    return raw.replace(/Section$/, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+  }
+
+  // What is inside a profile on one device: label → status. Repeated labels get a number.
+  function cmpProfileParts(p) {
+    const parts = new Map();
+    const add = (label, value) => {
+      let key = label;
+      for (let n = 2; parts.has(key); n++) key = `${label} (${n})`;
+      parts.set(key, value);
+    };
+    (p.Configurations || []).forEach((c) => add(cmpConfigName(c), c.Status || CMP_NONE));
+    (p.Packages || []).forEach((pkg) => add(`Package: ${pkg.Name}`, `${pkg.Status || CMP_NONE}${pkg.Version ? ` · ${pkg.Version}` : ''}`));
+    return parts;
+  }
+
+  // Every section is a list of items; every item has one value per device. A
+  // row counts as a difference when the devices don't all show the same value.
+  function buildCompareSections() {
+    const devs  = cmp.ids.map(cmpDevice);
+    const data  = (d) => cmp.dataById.get(d.id) || {};
+    const clean = (v) => (v === null || v === undefined || v === '' ? CMP_NONE : String(v));
+    const yesNo = (v) => (v === true ? 'Yes' : v === false ? 'No' : CMP_NONE);
+    const item  = (label, fn, indent) => ({ label, indent: !!indent, values: Object.fromEntries(devs.map((d) => [d.id, clean(fn(d))])) });
+    const fromDetail = (fn) => (d) => (data(d).detail ? fn(data(d).detail) : CMP_UNAVAILABLE);
+    const sections = [];
+
+    // Things that change by the minute (battery, last check-in, IP) are left out.
+    sections.push({ key: 'basics', label: 'Device basics', items: [
+      item('Model',           (d) => d.model),
+      item('OS version',      (d) => d.osVersion),
+      item('Firmware build',  (d) => d.firmware),
+      item('Security patch',  fromDetail((x) => x.BuildSecurityPatch)),
+      item('MX version',      fromDetail((x) => x.MXVersion)),
+      item('Agent version',   (d) => d.agentVersion),
+      item('Group',           (d) => d.group),
+      item('Compliance',      (d) => d.compliance),
+      item('Encrypted',       fromDetail((x) => yesNo(x.IsEncrypted))),
+      item('Passcode set',    fromDetail((x) => yesNo(x.PasscodeEnabled))),
+      item('Time zone',       fromDetail((x) => x.TimeZone)),
+      item('Language',        fromDetail((x) => x.Language)),
+      item('Management mode', fromDetail((x) => x.Kind)),
+    ] });
+
+    // Profiles, each followed by the configurations and packages inside it.
+    const profMaps = new Map(devs.map((d) => [d.id, data(d).profiles ? new Map(data(d).profiles.map((p) => [p.Name, p])) : null]));
+    const profItems = [];
+    [...new Set(devs.flatMap((d) => (profMaps.get(d.id) ? [...profMaps.get(d.id).keys()] : [])))].sort().forEach((name) => {
+      const profOf = (d) => (profMaps.get(d.id) ? profMaps.get(d.id).get(name) : undefined);
+      profItems.push(item(name, (d) => {
+        if (!profMaps.get(d.id)) return CMP_UNAVAILABLE;
+        const p = profOf(d);
+        return p ? `${p.Status} · v${p.VersionNumber}` : 'Not present';
+      }));
+      const partsOf = new Map(devs.map((d) => [d.id, profOf(d) ? cmpProfileParts(profOf(d)) : null]));
+      [...new Set(devs.flatMap((d) => (partsOf.get(d.id) ? [...partsOf.get(d.id).keys()] : [])))].forEach((part) => {
+        profItems.push(item(part, (d) => {
+          if (!profMaps.get(d.id)) return CMP_UNAVAILABLE;
+          const parts = partsOf.get(d.id);
+          return parts ? (parts.has(part) ? parts.get(part) : 'Not present') : 'Not present';
+        }, true));
+      });
+    });
+    sections.push({ key: 'profiles', label: 'Profiles', items: profItems });
+
+    const polMaps = new Map(devs.map((d) => [d.id, data(d).appPolicies ? new Map(data(d).appPolicies.map((p) => [p.Name, p])) : null]));
+    sections.push({ key: 'policies', label: 'App policies', items:
+      [...new Set(devs.flatMap((d) => (polMaps.get(d.id) ? [...polMaps.get(d.id).keys()] : [])))].sort().map((name) => item(name, (d) => {
+        if (!polMaps.get(d.id)) return CMP_UNAVAILABLE;
+        const p = polMaps.get(d.id).get(name);
+        return p ? (p.Status || 'Assigned') : 'Not present';
+      })) });
+
+    const attrMaps = new Map(devs.map((d) => [d.id, data(d).attributes ? new Map(data(d).attributes.map((a) => [a.Name, a.Value])) : null]));
+    sections.push({ key: 'attributes', label: 'Custom attributes', items:
+      [...new Set(devs.flatMap((d) => (attrMaps.get(d.id) ? [...attrMaps.get(d.id).keys()] : [])))].sort().map((name) => item(name, (d) => {
+        if (!attrMaps.get(d.id)) return CMP_UNAVAILABLE;
+        return attrMaps.get(d.id).get(name);
+      })) });
+
+    // MobiControl only says where each group setting comes from, not its value.
+    if (cmp.settingsByPath.size > 1) {
+      const setMaps = new Map(devs.map((d) => {
+        const groups = cmp.settingsByPath.get(d.groupPath);
+        if (!groups) return [d.id, null];
+        const mine = groups.filter((g) => mcPlatformKey({ platform: g.TargetFamily }) === mcPlatformKey(d));
+        return [d.id, new Map(mine.flatMap((g) => g.GroupAdvancedSettings || []).map((s) => [s.SettingName, s]))];
+      }));
+      sections.push({ key: 'groupsettings', label: 'Group advanced settings', items:
+        [...new Set(devs.flatMap((d) => (setMaps.get(d.id) ? [...setMaps.get(d.id).keys()] : [])))].sort().map((name) => item(name, (d) => {
+          if (!setMaps.get(d.id)) return CMP_UNAVAILABLE;
+          const s = setMaps.get(d.id).get(name);
+          if (!s) return 'Not present';
+          return s.IsInherited ? `Inherited from ${s.InheritsFrom || 'parent'}` : 'Set on this group';
+        })) });
+    }
+
+    sections.push({ key: 'tags', label: 'Dashboard tags', items:
+      mc.tagCatalog.filter((t) => devs.some((d) => (d.tags || []).includes(t.key)))
+        .map((t) => item(t.label, (d) => ((d.tags || []).includes(t.key) ? 'Applied' : CMP_NONE))) });
+
+    const refId = cmp.ids[0];
+    sections.forEach((s) => {
+      // Rows that are blank on every device say nothing.
+      s.items = s.items.filter((it) => Object.values(it.values).some((v) => v !== CMP_NONE));
+      s.items.forEach((it) => {
+        const others = cmp.ids.slice(1).map((id) => it.values[id]);
+        const counts = new Map();
+        others.forEach((v) => counts.set(v, (counts.get(v) || 0) + 1));
+        it.typical      = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+        it.typicalCount = counts.get(it.typical);
+        it.diff         = new Set(Object.values(it.values)).size > 1;
+        it.refOut       = it.values[refId] !== it.typical; // the reference is the one out of step
+      });
+      s.diffCount = s.items.filter((it) => it.diff).length;
+    });
+    return sections.filter((s) => s.items.length);
+  }
+
+  // The rows to show for a section. A profile's parts stay with their profile:
+  // the profile row is kept whenever one of its parts differs.
+  function cmpVisibleItems(section) {
+    if (!cmp.diffOnly) return section.items;
+    return section.items.filter((it, i) => {
+      if (it.diff) return true;
+      if (it.indent) return false;
+      for (let j = i + 1; j < section.items.length && section.items[j].indent; j++) if (section.items[j].diff) return true;
+      return false;
+    });
+  }
+
+  function renderDeviceCompare() {
+    const e       = deviceCompareModal.el;
+    const devs    = cmp.ids.map(cmpDevice);
+    const ref     = devs[0];
+    const columns = devs.length <= CMP_COLUMN_LIMIT;
+    const total   = cmp.sections.reduce((n, s) => n + s.diffCount, 0);
+    const withDiff = cmp.sections.filter((s) => s.diffCount).length;
+    e.title.textContent = cmpTitle();
+
+    const head = columns
+      ? `<th>Item</th>${devs.map((d, i) => `<th class="compare-col-header">${esc(d.name)}${i === 0 && devs.length > 2 ? '<span class="cmp-ref">reference</span>' : ''}</th>`).join('')}`
+      : `<th>Item</th><th class="compare-col-header">${esc(ref.name)}<span class="cmp-ref">reference</span></th><th>Most of the others</th><th>Devices that differ from most</th>`;
+
+    const rowHtml = (it) => {
+      const refVal = it.values[ref.id];
+      const cls    = `${it.diff ? (it.refOut ? 'cmp-row--out' : 'cmp-row--diff') : ''}${it.indent ? ' cmp-child' : ''}`;
+      const cell   = (v, flag) => `<td${flag ? ' class="cmp-cell--diff"' : ''}>${v === CMP_NONE || v === 'Not present' || v === CMP_UNAVAILABLE ? `<span class="cell-na">${esc(v)}</span>` : esc(v)}</td>`;
+      if (columns) {
+        return `<tr class="${cls}"><td>${esc(it.label)}</td>${devs.map((d, i) => cell(it.values[d.id], i > 0 && it.values[d.id] !== refVal)).join('')}</tr>`;
+      }
+      const outliers = devs.slice(1).filter((d) => it.values[d.id] !== it.typical);
+      const names    = outliers.map((d) => `${d.name} (${it.values[d.id]})`);
+      const shown    = names.slice(0, 3).join(', ') + (names.length > 3 ? `, +${names.length - 3} more` : '');
+      return `<tr class="${cls}"><td>${esc(it.label)}</td>${cell(refVal, it.refOut)}` +
+        `<td>${esc(it.typical)} <span class="cmp-note">${it.typicalCount} of ${devs.length - 1}</span></td>` +
+        `<td title="${esc(names.join('\n'))}">${names.length ? esc(shown) : '<span class="cell-na">None</span>'}</td></tr>`;
+    };
+
+    const sectionsHtml = cmp.sections.map((s) => {
+      const items = cmpVisibleItems(s);
+      const open  = cmp.open.has(s.key);
       return `
-        <tr class="${isDiff ? 'compare-row--diff' : ''}">
-          <td>${esc(name)}</td>
-          <td>${pA ? esc(statusA) : '<span class="cell-na">Not present</span>'}</td>
-          <td>${pB ? esc(statusB) : '<span class="cell-na">Not present</span>'}</td>
-        </tr>`;
+        <div class="cmp-section${open ? ' is-open' : ''}" data-cmp-section="${s.key}">
+          <button type="button" class="cmp-head" aria-expanded="${open}">
+            <span class="cmp-head-label">${esc(s.label)}</span>
+            <span class="cmp-count${s.diffCount ? '' : ' cmp-count--same'}">${s.diffCount ? `${s.diffCount} difference${s.diffCount === 1 ? '' : 's'}` : 'Same'}</span>
+            <span class="tab-chevron">▾</span>
+          </button>
+          <div class="cmp-body">
+            ${items.length
+              ? `<table class="printer-table cmp-table"><thead><tr>${head}</tr></thead><tbody>${items.map(rowHtml).join('')}</tbody></table>`
+              : '<div class="cmp-empty">No differences in this section.</div>'}
+          </div>
+        </div>`;
     }).join('');
 
-    const diffCount = allNames.filter((name) => (byNameA.get(name) ? byNameA.get(name).Status : 'Not present') !== (byNameB.get(name) ? byNameB.get(name).Status : 'Not present')).length;
+    const refPicker = devs.length > 2
+      ? `<label class="cmp-toggle">Reference
+           <select id="cmp-ref-select" class="filter-select">${devs.map((d) => `<option value="${esc(d.id)}"${d.id === ref.id ? ' selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
+         </label>`
+      : '';
 
     e.body.innerHTML = `
-      <p class="cell-na">${diffCount ? `${diffCount} profile${diffCount === 1 ? '' : 's'} differ between these devices — highlighted below.` : 'No differences found — both devices have identical profile status.'}</p>
-      <table class="printer-table">
-        <thead>
-          <tr>
-            <th>Profile</th>
-            <th class="compare-col-header">${esc(deviceA ? deviceA.name : 'Device A')}</th>
-            <th class="compare-col-header">${esc(deviceB ? deviceB.name : 'Device B')}</th>
-          </tr>
-        </thead>
-        <tbody>${rows || '<tr><td colspan="3"><span class="cell-na">No profiles found on either device</span></td></tr>'}</tbody>
-      </table>`;
+      <div class="cmp-toolbar">
+        <span class="cmp-summary">${total
+          ? `${total} difference${total === 1 ? '' : 's'} across ${withDiff} section${withDiff === 1 ? '' : 's'}`
+          : 'No differences found'}</span>
+        <span class="cmp-note">${devs.length} devices compared</span>
+        <span class="cmp-spacer"></span>
+        ${refPicker}
+        <label class="cmp-toggle"><input type="checkbox" id="cmp-diff-only"${cmp.diffOnly ? ' checked' : ''}> Differences only</label>
+        <button type="button" class="btn btn--sm" id="cmp-copy-btn">Copy summary</button>
+        <button type="button" class="btn btn--sm" id="cmp-csv-btn">Export CSV</button>
+      </div>
+      ${sectionsHtml}`;
+  }
+
+  // Plain text for pasting into a ticket: the differences only.
+  function cmpSummaryText() {
+    const devs    = cmp.ids.map(cmpDevice);
+    const ref     = devs[0];
+    const columns = devs.length <= CMP_COLUMN_LIMIT;
+    const total   = cmp.sections.reduce((n, s) => n + s.diffCount, 0);
+    const lines   = [`Device comparison: ${cmpTitle().replace(/^Compare — /, '')}`, `${total} difference${total === 1 ? '' : 's'}`];
+    cmp.sections.filter((s) => s.diffCount).forEach((s) => {
+      lines.push('', `[${s.label}]`);
+      s.items.filter((it) => it.diff).forEach((it) => {
+        if (columns) {
+          lines.push(`- ${it.label}: ${devs.map((d) => `${d.name} = ${it.values[d.id]}`).join('; ')}`);
+        } else {
+          const outliers = devs.slice(1).filter((d) => it.values[d.id] !== it.typical).map((d) => `${d.name} (${it.values[d.id]})`);
+          lines.push(`- ${it.label}: ${ref.name} = ${it.values[ref.id]}; most others = ${it.typical} (${it.typicalCount} of ${devs.length - 1})` +
+            (outliers.length ? `; differ: ${outliers.join(', ')}` : ''));
+        }
+      });
+    });
+    return lines.join('\n');
+  }
+
+  function wireDeviceCompare() {
+    const body = deviceCompareModal.el.body;
+    body.addEventListener('click', async (ev) => {
+      const head = ev.target.closest('.cmp-head');
+      if (head) {
+        const sec = head.closest('.cmp-section');
+        const key = sec.dataset.cmpSection;
+        if (cmp.open.has(key)) cmp.open.delete(key); else cmp.open.add(key);
+        sec.classList.toggle('is-open', cmp.open.has(key));
+        head.setAttribute('aria-expanded', cmp.open.has(key));
+        return;
+      }
+      if (ev.target.id === 'cmp-csv-btn') {
+        // One column per device, whichever layout is on screen.
+        const devs = cmp.ids.map(cmpDevice);
+        const rows = cmp.sections.flatMap((s) => cmpVisibleItems(s).map((it) =>
+          [s.label, it.label, it.diff ? 'Yes' : 'No', ...devs.map((d) => it.values[d.id])]));
+        const parts = [devs[0].name, devs.length === 2 ? devs[1].name : `${devs.length} devices`, cmp.diffOnly ? 'differences' : ''];
+        downloadCsvData(exportFileName('device-compare', parts), ['Section', 'Item', 'Differs', ...devs.map((d) => d.name)], rows);
+        return;
+      }
+      if (ev.target.id === 'cmp-copy-btn') {
+        const btn = ev.target;
+        try {
+          await navigator.clipboard.writeText(cmpSummaryText());
+          btn.textContent = 'Copied';
+        } catch (_) {
+          btn.textContent = 'Copy failed';
+        }
+        setTimeout(() => { btn.textContent = 'Copy summary'; }, 1500);
+      }
+    });
+    body.addEventListener('change', (ev) => {
+      if (ev.target.id === 'cmp-diff-only') {
+        cmp.diffOnly = ev.target.checked;
+        renderDeviceCompare();
+      }
+      if (ev.target.id === 'cmp-ref-select') {
+        // Same devices, a different one as the yardstick. Nothing is fetched again.
+        const id = ev.target.value;
+        cmp.ids = [id, ...cmp.ids.filter((x) => x !== id)];
+        cmp.sections = buildCompareSections();
+        renderDeviceCompare();
+      }
+    });
   }
 
   // ─── Device Detail modal ─────────────────────────────────────────────────────
@@ -3353,7 +4143,7 @@
   }
 
   function initZebraUpdates() {
-    zuEl('zu-fleet-refresh').addEventListener('click', () => loadZebraFleet(true));
+    zuEl('zu-dev-toggle').addEventListener('click', () => { zuDev.showAll = !zuDev.showAll; renderZebraDevices(); });
     zuEl('zu-add-btn').addEventListener('click', addZebraRelease);
     zuEl('zu-latest-refresh').addEventListener('click', async () => { await loadZebraLatest(true); await loadZebraState(); });
     zuEl('zu-cmp-from').addEventListener('change', (e) => { zebraTab.cmpFrom = e.target.value; loadZebraCompare(); });
@@ -3465,8 +4255,9 @@
     }
   }
 
+  // Release dates are calendar days: show them like every other date ("Nov 18, 2026").
   function zuDate(iso) {
-    return iso ? String(iso).slice(0, 10) : '';
+    return iso ? fmtWhen(String(iso).slice(0, 10)) : '';
   }
 
   // The build most guns are on (short form): the usual starting point for a comparison.
@@ -3628,7 +4419,10 @@
   }
 
   // buildFilter: { build, model } set by clicking a build tile, or null.
-  const zuDev = { sortKey: 'name', sortDir: 1, expanded: new Set(), buildFilter: null };
+  const zuDev = { sortKey: 'name', sortDir: 1, expanded: new Set(), buildFilter: null, showAll: false };
+  // The plain list shows this many guns until "Show all" is clicked, so the sections
+  // below it stay within reach without a second scrollbar inside the page.
+  const ZU_PREVIEW_ROWS = 15;
   const zuNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
   function renderZebraBuildTiles() {
@@ -3694,7 +4488,7 @@
         <td class="cell-firmware">${esc(zuShortBuild(d.target)) || '<span class="cell-na">—</span>'}</td>
         <td>${zuVsBadge(d.vsTarget)}</td>
         <td title="${esc(d.groupPath)}">${esc(d.group)}</td>
-        <td class="cell-lastseen">${d.lastCheckIn ? relativeTime(new Date(d.lastCheckIn)) : '<span class="cell-na">—</span>'}</td>
+        <td class="cell-lastseen">${whenHtml(d.lastCheckIn)}</td>
       </tr>`;
   }
 
@@ -3713,11 +4507,23 @@
     const behindTotal = fleet.devices.filter((d) => d.vsTarget === null || d.vsTarget < 0).length;
     zuEl('zu-dev-count').textContent = `${rows.length} shown · ${behindTotal} of ${fleet.total} guns behind their model's target`;
     const body = zuEl('zu-dev-body');
+    const more = zuEl('zu-dev-more');
+    more.classList.add('hidden');
     if (!rows.length) {
       body.innerHTML = `<tr class="table-placeholder"><td colspan="7">${behindTotal || zuEl('zu-dev-status').value !== 'behind' ? 'No guns match the filter.' : 'Every gun is on its model\'s target build.'}</td></tr>`;
       return;
     }
-    if (!grouped) { body.innerHTML = rows.map(zuDeviceRow).join(''); return; }
+    if (!grouped) {
+      const collapsible = rows.length > ZU_PREVIEW_ROWS;
+      const shown = collapsible && !zuDev.showAll ? rows.slice(0, ZU_PREVIEW_ROWS) : rows;
+      body.innerHTML = shown.map(zuDeviceRow).join('');
+      if (collapsible) {
+        more.classList.remove('hidden');
+        zuEl('zu-dev-toggle').textContent = zuDev.showAll ? `Show first ${ZU_PREVIEW_ROWS}` : `Show all ${rows.length} guns`;
+        if (!zuDev.showAll) zuEl('zu-dev-count').textContent = `First ${ZU_PREVIEW_ROWS} of ${rows.length} shown · ${behindTotal} of ${fleet.total} guns behind their model's target`;
+      }
+      return;
+    }
     const searching = zuEl('zu-dev-search').value.trim() !== '';
     const groups = new Map();
     for (const d of rows) {
@@ -3745,32 +4551,25 @@
     }).join('');
   }
 
-  function zuCsvCell(v) {
-    let s = v === null || v === undefined ? '' : String(v);
-    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  // A picked build tile overrides the status filter (and names its own model), so
+  // it replaces both in the file name.
+  function zuExportFileName() {
+    const tile   = zuDev.buildFilter;
+    const status = zuEl('zu-dev-status').value;
+    const filters = tile
+      ? [zuShortBuild(tile.build), tile.model]
+      : [zuEl('zu-dev-model').value, status === 'all' ? '' : status];
+    return exportFileName('zebra-os-builds', filters, zuEl('zu-dev-search').value.trim());
   }
 
   function exportZebraDevices() {
-    const rows = zuFilteredDevices();
-    const header = ['Device', 'Model', 'Serial', 'Android version', 'Build', 'Status vs target', 'Target build',
+    const headers = ['Device', 'Model', 'Serial', 'Android version', 'Build', 'Status vs target', 'Target build',
       'Department', 'SOTI group path', 'Online', 'Last check-in'];
-    const lines = [header, ...rows.map((d) => [
+    const rows = zuFilteredDevices().map((d) => [
       d.name, d.model, d.serial, d.androidVersion, d.build, zuStatusText(d.vsTarget), d.target || '',
-      d.group, d.groupPath, d.isOnline ? 'Online' : 'Offline',
-      d.lastCheckIn ? new Date(d.lastCheckIn).toLocaleString() : '',
-    ])].map((r) => r.map(zuCsvCell).join(','));
-    const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    const scope = zuDev.buildFilter
-      ? `${zuShortBuild(zuDev.buildFilter.build)}-${zuDev.buildFilter.model}`.replace(/[^A-Za-z0-9.-]+/g, '_')
-      : zuEl('zu-dev-status').value;
-    a.download = `zebra-fleet-${scope}-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      d.group, d.groupPath, d.isOnline ? 'Online' : 'Offline', csvDateTime(d.lastCheckIn),
+    ]);
+    downloadCsvData(zuExportFileName(), headers, rows);
   }
 
   function renderZebraSummary() {
@@ -3937,10 +4736,18 @@
     { key: 'lastModified', label: 'Last Modified' },
   ];
 
+  // What each column writes to the CSV export, keyed like profileColumns.
+  const PROFILE_EXPORT_VALUES = {
+    name:         (p) => p.Name || '',
+    family:       (p) => platformLabel(p.DeviceFamily),
+    status:       (p) => p.Status || '',
+    version:      (p) => p.ActiveVersionNumber ?? '',
+    lastModified: (p) => csvDateTime(p.LastModified),
+  };
+
   function initProfilesList() {
     document.getElementById('profiles-list-search').addEventListener('input', renderProfilesList);
     document.getElementById('profiles-list-family-filter').addEventListener('change', renderProfilesList);
-    document.getElementById('profiles-list-refresh').addEventListener('click', fetchProfilesList);
     document.getElementById('profiles-back-btn').addEventListener('click', showProfilesList);
 
     // Column and view management for Profiles
@@ -3948,16 +4755,14 @@
 
     const profilesCsvBtn = document.getElementById('profiles-csv-btn');
     if (profilesCsvBtn) {
+      // Exports what is on screen: the filtered rows, in the sort shown, with the columns ticked in Columns.
       profilesCsvBtn.addEventListener('click', () => {
-        const headers = ['Name', 'Family', 'Status', 'Version', 'Last Modified'];
-        const rows = profilesTab.all.map((p) => [
-          p.Name || '',
-          p.DeviceFamily || '',
-          p.Status || '',
-          p.ActiveVersionNumber || '',
-          p.LastModified || '',
-        ]);
-        downloadCsvData('mobicontrol-profiles.csv', headers, rows);
+        const cols = profileColumns.filter((c) => !viewStates.profiles.hidden.has(c.key));
+        const name = exportFileName('mobicontrol-profiles',
+          [filterLabel(document.getElementById('profiles-list-family-filter'))],
+          document.getElementById('profiles-list-search').value.trim());
+        downloadCsvData(name, cols.map((c) => c.label),
+          profilesFilteredSorted().map((p) => cols.map((c) => PROFILE_EXPORT_VALUES[c.key](p))));
       });
     }
 
@@ -4071,7 +4876,7 @@
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'tab-dropdown-item';
-    saveBtn.textContent = '💾 Save Current View';
+    saveBtn.textContent = 'Save current view';
     saveBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       saveView('profiles', renderProfilesViewsMenu, () => ({
@@ -4106,7 +4911,7 @@
       profilesTab.lastUpdatedText = data.lastUpdated ? new Date(data.lastUpdated).toLocaleTimeString() : new Date().toLocaleTimeString();
       if (activeTab === 'profiles') elLastUpdated.textContent = profilesTab.lastUpdatedText;
 
-      populateSelectFromData(document.getElementById('profiles-list-family-filter'), profilesTab.all.map((p) => p.DeviceFamily));
+      populateSelectFromData(document.getElementById('profiles-list-family-filter'), profilesTab.all.map((p) => p.DeviceFamily), platformLabel);
 
       updateProfilesStats(profilesTab.all);
       renderProfilesList();
@@ -4132,30 +4937,36 @@
     });
     const familyCardsEl = document.getElementById('profiles-family-cards');
     familyCardsEl.innerHTML = Object.keys(familyCounts).sort().map((fam) => `
-      <div class="card card--total">
-        <div class="card-label">${esc(fam)} Profiles</div>
+      <div class="card card--neutral">
+        <div class="card-label">${esc(platformLabel(fam))}</div>
         <div class="card-value">${familyCounts[fam]}</div>
       </div>`).join('');
   }
 
-  function renderProfilesList() {
-    applyColumnVisibility('profiles', 'profiles-list-table', profileColumns);
-    const tbody   = document.getElementById('profiles-list-table-body');
-    const noRes   = document.getElementById('profiles-list-no-results');
-    const term    = document.getElementById('profiles-list-search').value.trim().toLowerCase();
-    const family  = document.getElementById('profiles-list-family-filter').value;
+  // The profiles left after the family filter and search box, in the sort shown —
+  // used by the table and the CSV export.
+  function profilesFilteredSorted() {
+    const term   = document.getElementById('profiles-list-search').value.trim().toLowerCase();
+    const family = document.getElementById('profiles-list-family-filter').value;
 
     let filtered = profilesTab.all;
     if (family) filtered = filtered.filter((p) => p.DeviceFamily === family);
     if (term)   filtered = filtered.filter((p) => (p.Name || '').toLowerCase().includes(term));
 
     const { key, dir } = profilesTab.sort;
-    const sorted = [...filtered].sort((a, b) => {
+    return [...filtered].sort((a, b) => {
       let va = a[key], vb = b[key];
       if (key === 'LastModified') { va = va ? new Date(va).getTime() : 0; vb = vb ? new Date(vb).getTime() : 0; }
       const cmp = typeof va === 'number' && typeof vb === 'number' ? va - vb : String(va).localeCompare(String(vb));
       return dir === 'asc' ? cmp : -cmp;
     });
+  }
+
+  function renderProfilesList() {
+    applyColumnVisibility('profiles', 'profiles-list-table', profileColumns);
+    const tbody   = document.getElementById('profiles-list-table-body');
+    const noRes   = document.getElementById('profiles-list-no-results');
+    const sorted  = profilesFilteredSorted();
 
     if (!profilesTab.all.length) {
       noRes.classList.add('hidden');
@@ -4173,10 +4984,10 @@
       return `
       <tr class="row-clickable${badProfile ? ' row-alert' : ''}" data-profile-id="${esc(p.ReferenceId)}" data-profile-name="${esc(p.Name)}">
         <td>${badProfile ? '<span class="profile-status-bad">⚠</span> ' : ''}${esc(p.Name)}</td>
-        <td>${esc(p.DeviceFamily) || '<span class="cell-na">—</span>'}</td>
-        <td>${esc(p.Status) || '<span class="cell-na">—</span>'}</td>
+        <td>${buildPlatformBadge(p.DeviceFamily)}</td>
+        <td>${buildAssignmentPill(p.Status)}</td>
         <td>${esc(p.ActiveVersionNumber)}</td>
-        <td class="cell-lastseen">${p.LastModified ? relativeTime(new Date(p.LastModified)) : '<span class="cell-na">—</span>'}</td>
+        <td class="cell-lastseen">${whenHtml(p.LastModified)}</td>
       </tr>`;
     }).join('');
 
@@ -4333,10 +5144,18 @@
     { key: 'lastModified', label: 'Last Modified' },
   ];
 
+  // What each column writes to the CSV export, keyed like apppoliciesColumns.
+  const APPPOLICY_EXPORT_VALUES = {
+    name:         (p) => p.Name || '',
+    family:       (p) => platformLabel(p.Family),
+    apps:         (p) => p.Apps ?? '',
+    status:       (p) => p.Status || '',
+    lastModified: (p) => csvDateTime(p.LastModified),
+  };
+
   function initAppPoliciesList() {
     document.getElementById('apppolicies-list-search').addEventListener('input', renderAppPoliciesList);
     document.getElementById('apppolicies-list-family-filter').addEventListener('change', renderAppPoliciesList);
-    document.getElementById('apppolicies-list-refresh').addEventListener('click', () => clearMcAppsCache().then(fetchAppPoliciesList));
     document.getElementById('apppolicies-back-btn').addEventListener('click', showAppPoliciesList);
 
     // Column and view management for App Policies
@@ -4344,16 +5163,14 @@
 
     const apppoliciesCsvBtn = document.getElementById('apppolicies-csv-btn');
     if (apppoliciesCsvBtn) {
+      // Exports what is on screen: the filtered rows, in the sort shown, with the columns ticked in Columns.
       apppoliciesCsvBtn.addEventListener('click', () => {
-        const headers = ['Name', 'Family', 'Apps', 'Status', 'Last Modified'];
-        const rows = appPoliciesTab.all.map((p) => [
-          p.Name || '',
-          p.Family || '',
-          p.AppsCount || p.Apps || '',
-          p.Status || '',
-          p.LastModified || '',
-        ]);
-        downloadCsvData('mobicontrol-apppolicies.csv', headers, rows);
+        const cols = apppoliciesColumns.filter((c) => !viewStates.apppolicies.hidden.has(c.key));
+        const name = exportFileName('mobicontrol-apppolicies',
+          [filterLabel(document.getElementById('apppolicies-list-family-filter'))],
+          document.getElementById('apppolicies-list-search').value.trim());
+        downloadCsvData(name, cols.map((c) => c.label),
+          appPoliciesFilteredSorted().map((p) => cols.map((c) => APPPOLICY_EXPORT_VALUES[c.key](p))));
       });
     }
 
@@ -4467,7 +5284,7 @@
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'tab-dropdown-item';
-    saveBtn.textContent = '💾 Save Current View';
+    saveBtn.textContent = 'Save current view';
     saveBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       saveView('apppolicies', renderAppPoliciesViewsMenu, () => ({
@@ -4502,7 +5319,7 @@
       appPoliciesTab.lastUpdatedText = data.lastUpdated ? new Date(data.lastUpdated).toLocaleTimeString() : new Date().toLocaleTimeString();
       if (activeTab === 'apppolicies') elLastUpdated.textContent = appPoliciesTab.lastUpdatedText;
 
-      populateSelectFromData(document.getElementById('apppolicies-list-family-filter'), appPoliciesTab.all.map((p) => p.Family));
+      populateSelectFromData(document.getElementById('apppolicies-list-family-filter'), appPoliciesTab.all.map((p) => p.Family), platformLabel);
 
       updateAppPoliciesStats(appPoliciesTab.all);
       renderAppPoliciesList();
@@ -4525,16 +5342,15 @@
       familyCounts[fam] = (familyCounts[fam] || 0) + 1;
     });
     document.getElementById('apppolicies-family-cards').innerHTML = Object.keys(familyCounts).sort().map((fam) => `
-      <div class="card card--total">
-        <div class="card-label">${esc(fam)} Policies</div>
+      <div class="card card--neutral">
+        <div class="card-label">${esc(platformLabel(fam))}</div>
         <div class="card-value">${familyCounts[fam]}</div>
       </div>`).join('');
   }
 
-  function renderAppPoliciesList() {
-    applyColumnVisibility('apppolicies', 'apppolicies-list-table', apppoliciesColumns);
-    const tbody  = document.getElementById('apppolicies-list-table-body');
-    const noRes  = document.getElementById('apppolicies-list-no-results');
+  // The app policies left after the family filter and search box, in the sort
+  // shown — used by the table and the CSV export.
+  function appPoliciesFilteredSorted() {
     const term   = document.getElementById('apppolicies-list-search').value.trim().toLowerCase();
     const family = document.getElementById('apppolicies-list-family-filter').value;
 
@@ -4543,12 +5359,19 @@
     if (term)   filtered = filtered.filter((p) => (p.Name || '').toLowerCase().includes(term));
 
     const { key, dir } = appPoliciesTab.sort;
-    const sorted = [...filtered].sort((a, b) => {
+    return [...filtered].sort((a, b) => {
       let va = a[key], vb = b[key];
       if (key === 'LastModified') { va = va ? new Date(va).getTime() : 0; vb = vb ? new Date(vb).getTime() : 0; }
       const cmp = typeof va === 'number' && typeof vb === 'number' ? va - vb : String(va).localeCompare(String(vb));
       return dir === 'asc' ? cmp : -cmp;
     });
+  }
+
+  function renderAppPoliciesList() {
+    applyColumnVisibility('apppolicies', 'apppolicies-list-table', apppoliciesColumns);
+    const tbody  = document.getElementById('apppolicies-list-table-body');
+    const noRes  = document.getElementById('apppolicies-list-no-results');
+    const sorted = appPoliciesFilteredSorted();
 
     if (!appPoliciesTab.all.length) {
       noRes.classList.add('hidden');
@@ -4564,10 +5387,10 @@
     tbody.innerHTML = sorted.map((p) => `
       <tr class="row-clickable" data-policy-id="${esc(p.ReferenceId)}" data-policy-name="${esc(p.Name)}" data-policy-family="${esc(p.Family)}">
         <td>${esc(p.Name)}</td>
-        <td>${esc(p.Family)}</td>
+        <td>${buildPlatformBadge(p.Family)}</td>
         <td>${esc(p.Apps)}</td>
-        <td>${esc(p.Status) || '<span class="cell-na">—</span>'}</td>
-        <td class="cell-lastseen">${p.LastModified ? relativeTime(new Date(p.LastModified)) : '<span class="cell-na">—</span>'}</td>
+        <td>${buildAssignmentPill(p.Status)}</td>
+        <td class="cell-lastseen">${whenHtml(p.LastModified)}</td>
       </tr>`).join('');
 
     tbody.querySelectorAll('tr[data-policy-id]').forEach((row) => {
@@ -5383,7 +6206,9 @@
     banner.classList.add('hidden');
   }
 
-  function populateSelectFromData(selectEl, values) {
+  // labelFn (optional) turns a raw value into what the option shows; the option's
+  // value stays raw so filtering and saved views keep working.
+  function populateSelectFromData(selectEl, values, labelFn) {
     const current = selectEl.value;
     const unique  = [...new Set(values.filter(Boolean))].sort();
     const first   = selectEl.options[0]; // "All …" option
@@ -5391,7 +6216,7 @@
     selectEl.appendChild(first);
     unique.forEach((v) => {
       const opt = document.createElement('option');
-      opt.value = v; opt.textContent = v;
+      opt.value = v; opt.textContent = labelFn ? labelFn(v) : v;
       selectEl.appendChild(opt);
     });
     if (unique.includes(current)) selectEl.value = current;
@@ -5499,6 +6324,8 @@
         lastUpdatedText: '',
         minDays: 0,
         hidden: new Set(),
+        autoHidden: new Set(), // columns blank on every row right now (e.g. "Duplicate?" with no duplicates)
+        touched: new Set(),    // columns the user set by hand — never auto-hidden
         views: [],
         activeId: null,
         coverage: [],
@@ -5534,7 +6361,7 @@
 
   function reportCellHtml(col, d) {
     switch (col.kind) {
-      case 'date':     return esc(fmtReportDate(d[col.key]));
+      case 'date':     return whenHtml(d[col.key]);
       case 'duration':  return esc(d.offlineDurationLabel || '—');
       case 'bool':      return col.key === 'isDuplicateSerial'
         ? (d.isDuplicateSerial ? '<span class="badge badge--compliance-fail">Duplicate</span>' : '')
@@ -5550,7 +6377,7 @@
 
   function reportCellPlain(col, d) {
     switch (col.kind) {
-      case 'date':      return fmtReportDate(d[col.key]);
+      case 'date':      return csvDateTime(d[col.key]);
       case 'duration':  return d.offlineDurationLabel || '';
       case 'bool':      return d[col.key] ? 'Yes' : 'No';
       case 'namelist':  return Array.isArray(d[col.key]) ? d[col.key].join('; ') : '';
@@ -5616,6 +6443,29 @@
     body.innerHTML = sorted.map((d) => `
       <tr>${cols.map((col) => `<td>${reportCellHtml(col, d)}</td>`).join('')}</tr>
     `).join('');
+
+    // Hide columns that are blank on every row; they return as soon as one row has a value.
+    // (Not for Profile & Policy Coverage, which draws its own table with its own columns.)
+    const blank = new Set(sorted.length && activeReportId !== 'device-audit'
+      ? cols.filter((col) => sorted.every((d) => reportCellBlank(col, d))).map((col) => col.key)
+      : []);
+    const same = blank.size === state.autoHidden.size && [...blank].every((k) => state.autoHidden.has(k));
+    if (!same) {
+      state.autoHidden = blank;
+      renderReportColumnsList();
+      applyReportColumnVisibility();
+    }
+  }
+
+  function reportCellBlank(col, d) {
+    const html = reportCellHtml(col, d);
+    return html === '' || html === '—';
+  }
+
+  // A report column is hidden if the user hid it, or if it is blank everywhere
+  // and the user hasn't explicitly turned it back on.
+  function reportColumnHidden(state, key) {
+    return state.hidden.has(key) || (state.autoHidden.has(key) && !state.touched.has(key));
   }
 
   // Rolls flagged devices up by Group so a systemic gap (e.g. a whole group
@@ -5684,7 +6534,7 @@
     document.getElementById('report-coverage-view').classList.toggle('hidden', !isDeviceAudit);
     const csvBtn = document.getElementById('report-csv-btn');
     csvBtn.title = isDeviceAudit ? 'Export coverage to CSV' : 'Export to CSV';
-    csvBtn.textContent = isDeviceAudit ? '📥 Export Coverage CSV' : '📥 Export CSV';
+    csvBtn.textContent = 'Export CSV';
     if (isDeviceAudit) renderCoverageTable();
   }
 
@@ -5733,6 +6583,8 @@
     const actualExpanded = coverageActualExpandedSet();
 
     if (coverage.length === 0) {
+      // This report takes several seconds to build, so say so instead of "none found".
+      noResult.textContent = activeState().loaded ? 'No profiles or app policies found.' : 'Loading coverage…';
       noResult.classList.remove('hidden');
       table.style.display = 'none';
       body.innerHTML = '';
@@ -5878,7 +6730,7 @@
         rows.push([c.name, c.kind, c.scope, g.group, g.model, g.actualCount, g.expectedCount, g.missingCount, g.missingDevices.map((d) => d.name).join('; '), g.extraCount || 0, (g.extraDevices || []).map((d) => d.name).join('; '), pct, c.isDriftUntargeted ? 'Yes' : 'No', excludedCount, excludedDevices]);
       });
     });
-    downloadCsvData('device-audit-coverage.csv', headers, rows);
+    downloadCsvData(exportFileName('mobicontrol-coverage', []), headers, rows);
   }
 
   function renderReportColumnsList() {
@@ -5886,7 +6738,7 @@
     if (!list) return;
     const state = activeState();
     list.innerHTML = activeColumnsConfig().map((col) => {
-      const isHidden = state.hidden.has(col.key);
+      const isHidden = reportColumnHidden(state, col.key);
       return `
         <label class="tab-dropdown-item" style="display:flex;align-items:center;gap:8px;padding:4px 8px;">
           <input type="checkbox" class="col-toggle" data-col="${col.key}" ${!isHidden ? 'checked' : ''} style="cursor:pointer;" />
@@ -5898,6 +6750,7 @@
       cb.addEventListener('change', () => {
         if (cb.checked) state.hidden.delete(cb.dataset.col);
         else state.hidden.add(cb.dataset.col);
+        state.touched.add(cb.dataset.col);
         applyReportColumnVisibility();
       });
     });
@@ -5924,7 +6777,7 @@
     const offset = isCoverage ? 1 : 0;
     const rules = cols
       .map((col, idx) => {
-        if (!state.hidden.has(col.key)) return null;
+        if (!reportColumnHidden(state, col.key)) return null;
         const n = idx + 1 + offset;
         return `${headSel}:nth-child(${n}), ${bodyRowSel} > td:nth-child(${n}) { display: none; }`;
       })
@@ -5958,12 +6811,15 @@
       state.sortKey  = view.config.sortKey || state.sortKey;
       state.sortDir  = view.config.sortDir || 'desc';
       state.hidden   = new Set(view.config.hiddenCols || []);
+      // A saved view's columns are shown exactly as saved, with no auto-hiding.
+      state.touched  = new Set(activeColumnsConfig().map((c) => c.key));
       state.activeId = String(view.id);
     } else {
       state.minDays  = 0;
       state.sortKey  = activeReportId === 'offline-duration' ? 'offlineDurationMs' : 'name';
       state.sortDir  = 'desc';
       state.hidden   = new Set();
+      state.touched  = new Set();
       state.activeId = null;
     }
 
@@ -6075,7 +6931,7 @@
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'tab-dropdown-item';
-    saveBtn.textContent = '💾 Save Current View';
+    saveBtn.textContent = 'Save current view';
     saveBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       saveReportView();
@@ -6235,12 +7091,9 @@
   }
 
   function initReportingTab() {
-    const refreshBtn    = document.getElementById('report-refresh-btn');
     const csvBtn        = document.getElementById('report-csv-btn');
     const minDaysPreset = document.getElementById('report-min-days-preset');
     const minDaysCustom = document.getElementById('report-min-days-custom');
-
-    refreshBtn.addEventListener('click', () => fetchReport(activeReportId));
 
     // The scope note explains that Expected/Missing track MobiControl's live
     // targeting rule, not the whole fleet — easy to misread otherwise (see
@@ -6290,10 +7143,14 @@
 
     csvBtn.addEventListener('click', () => {
       if (activeReportId === 'device-audit') { exportCoverageCsv(); return; }
+      // Exports what is on screen: the filtered rows, in the sort shown, with the columns ticked in Columns.
       const profile = findProfile(activeReportId);
-      const cols    = reportColumns();
-      const sorted  = sortReportDevices(filterReportDevices(activeState().devices));
-      downloadCsvData(`${profile.id}.csv`, cols.map((c) => c.label), sorted.map((d) => cols.map((c) => reportCellPlain(c, d))));
+      const state   = activeState();
+      const cols    = reportColumns().filter((c) => !reportColumnHidden(state, c.key));
+      const sorted  = sortReportDevices(filterReportDevices(state.devices));
+      const base    = profile.builtin ? `mobicontrol-${profile.id}` : `mobicontrol-report-${profile.name}`;
+      const filters = [activeReportId === 'offline-duration' && state.minDays > 0 ? `${state.minDays}-plus-days` : ''];
+      downloadCsvData(exportFileName(base, filters), cols.map((c) => c.label), sorted.map((d) => cols.map((c) => reportCellPlain(c, d))));
     });
 
     document.getElementById('report-new-btn').addEventListener('click', openReportBuilder);
@@ -6367,12 +7224,28 @@
     elRefreshBtn.addEventListener('click', () => {
       if (activeTab === 'connect')          refreshConnect();
       else if (activeTab === 'mobicontrol') refreshMc();
+      else if (activeTab === 'advsettings') fetchMcAdvConfig();
       else if (activeTab === 'mcapps')      clearMcAppsCache().then(fetchMcApps);
       else if (activeTab === 'apppolicies') clearMcAppsCache().then(fetchAppPoliciesList);
+      else if (activeTab === 'profiles')    fetchProfilesList();
+      else if (activeTab === 'reporting')   fetchReport(activeReportId);
       else if (activeTab === 'ping')        triggerPingRun();
       else if (activeTab === 'portals')     triggerPortalsRun();
-      else if (activeTab === 'zebraupdates') loadZebraUpdates();
+      // Forced: re-reads the fleet from SOTI, then the release list and comparison.
+      else if (activeTab === 'zebraupdates') loadZebraFleet(true);
     });
+
+    // The header and tab strip stay pinned, so sticky table headers sit just below them.
+    const headerEl = document.querySelector('.header');
+    const tabStripEl = document.querySelector('.tab-strip');
+    const syncStickyOffsets = () => {
+      const root = document.documentElement.style;
+      root.setProperty('--header-h', headerEl.offsetHeight + 'px');
+      root.setProperty('--sticky-top', (headerEl.offsetHeight + tabStripEl.offsetHeight) + 'px');
+    };
+    syncStickyOffsets();
+    if (window.ResizeObserver) new ResizeObserver(syncStickyOffsets).observe(headerEl);
+    window.addEventListener('resize', syncStickyOffsets);
 
     // Setup column dropdowns (connect, mobicontrol, portals, profiles, apppolicies, report only — mcapps uses setupDropdown in initMcApps)
     ['connect', 'mobicontrol', 'portals', 'profiles', 'apppolicies', 'report'].forEach((scope) => {
