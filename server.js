@@ -19,6 +19,19 @@ const CLIENT_SECRET = process.env.SOTI_CLIENT_SECRET;
 const USERNAME = process.env.SOTI_USERNAME;
 const PASSWORD = process.env.SOTI_PASSWORD;
 
+// Fixed device-tag catalog for the MobiControl device list. Not user-editable
+// yet (no admin panel exists) — add/rename tags here until one exists.
+const DEVICE_TAGS = [
+  { key: 'needs_repair',  label: 'Needs Repair',   color: '#ef4444' },
+  { key: 'under_review',  label: 'Under Review',   color: '#f59e0b' },
+  { key: 'loaner',        label: 'Loaner',         color: '#3b82f6' },
+  { key: 'spare',         label: 'Spare',          color: '#8b5cf6' },
+  { key: 'missing',       label: 'Missing / Lost', color: '#dc2626' },
+  { key: 'awaiting_wipe', label: 'Awaiting Wipe',  color: '#64748b' },
+  { key: 'retired',       label: 'Retired',        color: '#475569' },
+];
+const DEVICE_TAG_KEYS = new Set(DEVICE_TAGS.map((t) => t.key));
+
 // ─── SQLite setup ─────────────────────────────────────────────────────────────
 
 const db = new Database(path.join(__dirname, 'history.db'));
@@ -65,10 +78,35 @@ db.exec(`
     void_delta  INTEGER NOT NULL DEFAULT 0,
     valid_delta INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS mc_device_notes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id   TEXT    NOT NULL,
+    device_name TEXT    NOT NULL DEFAULT '',
+    technician  TEXT    NOT NULL,
+    note        TEXT    NOT NULL,
+    created_at  TEXT    NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS custom_reports (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT    NOT NULL,
+    config     TEXT    NOT NULL,
+    created_at TEXT    NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS device_tags (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id   TEXT    NOT NULL,
+    device_name TEXT    NOT NULL DEFAULT '',
+    tag         TEXT    NOT NULL,
+    tagged_by   TEXT    NOT NULL,
+    created_at  TEXT    NOT NULL,
+    UNIQUE(device_id, tag)
+  );
   CREATE INDEX IF NOT EXISTS idx_cal_device ON calibration_events(device_id);
   CREATE INDEX IF NOT EXISTS idx_cal_time   ON calibration_events(triggered_at);
   CREATE INDEX IF NOT EXISTS idx_saved_views_scope ON saved_views(scope);
   CREATE INDEX IF NOT EXISTS idx_activity_device_time ON label_activity_events(device_id, recorded_at);
+  CREATE INDEX IF NOT EXISTS idx_mc_notes_device ON mc_device_notes(device_id);
+  CREATE INDEX IF NOT EXISTS idx_device_tags_device ON device_tags(device_id);
 `);
 
 // Migrate reader_host_state to add cached reader-API columns (firmware survives offline checks)
@@ -159,6 +197,19 @@ const stmt = {
     INSERT INTO reader_settings (key, value) VALUES (?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value
   `),
+  getMcDeviceNotes: db.prepare('SELECT * FROM mc_device_notes WHERE device_id = ? ORDER BY created_at DESC'),
+  insertMcDeviceNote: db.prepare(`
+    INSERT INTO mc_device_notes (device_id, device_name, technician, note, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  `),
+  getAllDeviceTags: db.prepare('SELECT device_id, tag FROM device_tags'),
+  getDeviceTags:    db.prepare('SELECT * FROM device_tags WHERE device_id = ? ORDER BY created_at DESC'),
+  insertDeviceTag:  db.prepare(`
+    INSERT INTO device_tags (device_id, device_name, tag, tagged_by, created_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(device_id, tag) DO NOTHING
+  `),
+  deleteDeviceTag:  db.prepare('DELETE FROM device_tags WHERE device_id = ? AND tag = ?'),
 };
 
 // Keep 30 days of label activity history
@@ -473,8 +524,12 @@ function processMcDevice(raw) {
   const battery     = raw.BatteryStatus ?? null;
   const isOnline    = raw.IsAgentOnline === true;
 
-  // Model: prefer "Manufacturer Model", fall back to either alone
-  const model = [raw.Manufacturer, raw.Model].filter(Boolean).join(' ') || '';
+  // Model: prefer "Manufacturer Model", fall back to either alone. Zebra's
+  // manufacturer string is dropped since nearly every scan gun in the fleet
+  // is Zebra — repeating "Zebra Technologies" on every row just wastes column
+  // width without adding information; the model number alone identifies it.
+  const manufacturer = /^zebra technologies$/i.test((raw.Manufacturer || '').trim()) ? '' : raw.Manufacturer;
+  const model = [manufacturer, raw.Model].filter(Boolean).join(' ') || '';
 
   // User: LastLoggedOnUser may be a string, object, or null
   let userName = '';
@@ -1064,6 +1119,76 @@ app.post('/api/devices/:id/action', async (req, res) => {
   }
 });
 
+// Technician-authored troubleshooting notes for a device (e.g. "pulled from
+// production for battery review"). Kept local to soti.api since MobiControl
+// has no equivalent field, so this is the only record of why a device is out.
+app.get('/api/mc/devices/:id/notes', (req, res) => {
+  try {
+    const notes = stmt.getMcDeviceNotes.all(req.params.id);
+    res.json({ notes });
+  } catch (err) {
+    console.error('[/api/mc/devices/:id/notes GET]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/mc/devices/:id/notes', (req, res) => {
+  const { technician, note, deviceName } = req.body || {};
+  if (!technician || !technician.trim()) return res.status(400).json({ error: 'technician is required' });
+  if (!note || !note.trim()) return res.status(400).json({ error: 'note is required' });
+  try {
+    const createdAt = new Date().toISOString();
+    stmt.insertMcDeviceNote.run(req.params.id, deviceName || '', technician.trim(), note.trim(), createdAt);
+    const notes = stmt.getMcDeviceNotes.all(req.params.id);
+    res.json({ notes });
+  } catch (err) {
+    console.error('[/api/mc/devices/:id/notes POST]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Fixed status tags (Needs Repair, Loaner, etc.) a technician can put on a
+// device. No admin panel yet, so the catalog above is the only place to add
+// or rename one for now.
+app.get('/api/mc/tags', (req, res) => {
+  res.json({ tags: DEVICE_TAGS });
+});
+
+app.get('/api/mc/devices/:id/tags', (req, res) => {
+  try {
+    const tags = stmt.getDeviceTags.all(req.params.id);
+    res.json({ tags });
+  } catch (err) {
+    console.error('[/api/mc/devices/:id/tags GET]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/mc/devices/:id/tags', (req, res) => {
+  const { tag, taggedBy, deviceName } = req.body || {};
+  if (!tag || !DEVICE_TAG_KEYS.has(tag)) return res.status(400).json({ error: 'Unknown tag' });
+  if (!taggedBy || !taggedBy.trim()) return res.status(400).json({ error: 'taggedBy is required' });
+  try {
+    stmt.insertDeviceTag.run(req.params.id, deviceName || '', tag, taggedBy.trim(), new Date().toISOString());
+    const tags = stmt.getDeviceTags.all(req.params.id);
+    res.json({ tags });
+  } catch (err) {
+    console.error('[/api/mc/devices/:id/tags POST]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/mc/devices/:id/tags/:tag', (req, res) => {
+  try {
+    stmt.deleteDeviceTag.run(req.params.id, req.params.tag);
+    const tags = stmt.getDeviceTags.all(req.params.id);
+    res.json({ tags });
+  } catch (err) {
+    console.error('[/api/mc/devices/:id/tags DELETE]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Full per-device detail (memory/storage, battery, antivirus, enrollment/security
 // state, Exchange status, etc.) plus custom attributes — much richer than the
 // bulk /devices list, fetched lazily only when a device row is expanded.
@@ -1148,6 +1273,30 @@ app.get('/api/mc/devices/:id/profiles', async (req, res) => {
     res.json({ profiles, lastUpdated: new Date().toISOString() });
   } catch (err) {
     console.error('[/api/mc/devices/:id/profiles]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Per-device app policy assignment — mirrors the profiles endpoint above but for
+// app policies, used by the device audit report to flag devices with none applied.
+app.get('/api/mc/devices/:id/appPolicies', async (req, res) => {
+  if (!MC_BASE_URL || !MC_CLIENT_ID || !MC_CLIENT_SECRET || !MC_USERNAME || !MC_PASSWORD) {
+    return res.status(503).json({ error: 'MobiControl credentials not fully configured in .env (need MC_CLIENT_ID, MC_CLIENT_SECRET, MC_USERNAME, MC_PASSWORD)' });
+  }
+  try {
+    const token = await getMcToken();
+    const r = await fetch(
+      `${MC_BASE_URL}/MobiControl/api/devices/${encodeURIComponent(req.params.id)}/appPolicies`,
+      { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
+    );
+    if (!r.ok) {
+      const text = await r.text();
+      return res.status(r.status).json({ error: `MC device app policies fetch failed (${r.status}): ${text}` });
+    }
+    const appPolicies = await r.json();
+    res.json({ appPolicies, lastUpdated: new Date().toISOString() });
+  } catch (err) {
+    console.error('[/api/mc/devices/:id/appPolicies]', err.message);
     res.status(500).json({ error: err.message });
   }
 });
@@ -1259,6 +1408,13 @@ app.get('/api/mc/devices', async (req, res) => {
       if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
+
+    const tagsByDevice = new Map();
+    for (const row of stmt.getAllDeviceTags.all()) {
+      if (!tagsByDevice.has(row.device_id)) tagsByDevice.set(row.device_id, []);
+      tagsByDevice.get(row.device_id).push(row.tag);
+    }
+    devices.forEach((d) => { d.tags = tagsByDevice.get(String(d.id)) || []; });
     const online       = devices.filter((d) => d.isOnline).length;
     const offline      = devices.filter((d) => !d.isOnline).length;
     const nonCompliant = devices.filter((d) => d.compliance && d.compliance.toLowerCase().includes('non')).length;
@@ -1269,6 +1425,471 @@ app.get('/api/mc/devices', async (req, res) => {
     });
   } catch (err) {
     console.error('[/api/mc/devices]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+function formatDuration(ms) {
+  if (ms == null || Number.isNaN(ms) || ms < 0) return 'Unknown';
+  const minutes = Math.floor(ms / 60000);
+  const days    = Math.floor(minutes / 1440);
+  const hours   = Math.floor((minutes % 1440) / 60);
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${minutes % 60}m`;
+  return `${minutes}m`;
+}
+
+// Shared device dataset for the Reporting tab — used by the built-in Offline
+// Duration report and by all user-created custom reports.
+async function getReportableDevices() {
+  const raw = await fetchAllMcDevices();
+  const now = Date.now();
+  const all = raw.map(processMcDevice);
+
+  // Same physical device can end up with two MobiControl records (e.g. re-enrolled
+  // after a factory reset) — count serial occurrences across ALL devices (not just
+  // offline ones) so a duplicate is flagged even if only one side is offline.
+  const serialCounts = new Map();
+  all.forEach((d) => {
+    if (!d.serial) return;
+    serialCounts.set(d.serial, (serialCounts.get(d.serial) || 0) + 1);
+  });
+
+  return all.map((d) => {
+    const offlineDurationMs = !d.isOnline && d.lastCheckIn ? now - new Date(d.lastCheckIn).getTime() : null;
+    return {
+      id: d.id,
+      name: d.name,
+      serial: d.serial,
+      group: d.group,
+      enrollmentTime: d.enrolled,
+      lastCheckIn: d.lastCheckIn,
+      isOnline: d.isOnline,
+      compliance: d.compliance,
+      offlineDurationMs,
+      offlineDurationLabel: formatDuration(offlineDurationMs),
+      isDuplicateSerial: !!d.serial && serialCounts.get(d.serial) > 1,
+    };
+  });
+}
+
+app.get('/api/reports/offline-duration', async (req, res) => {
+  if (!MC_BASE_URL || !MC_CLIENT_ID || !MC_CLIENT_SECRET || !MC_USERNAME || !MC_PASSWORD) {
+    return res.status(503).json({ error: 'MobiControl credentials not fully configured in .env (need MC_CLIENT_ID, MC_CLIENT_SECRET, MC_USERNAME, MC_PASSWORD)' });
+  }
+  try {
+    const devices = (await getReportableDevices())
+      .filter((d) => !d.isOnline)
+      .sort((a, b) => (b.offlineDurationMs ?? -1) - (a.offlineDurationMs ?? -1));
+
+    res.json({ devices, lastUpdated: new Date().toISOString() });
+  } catch (err) {
+    console.error('[/api/reports/offline-duration]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Runs a limited number of async jobs concurrently instead of all at once, so a
+// device audit over ~200 devices doesn't fire 400 simultaneous MC API calls.
+async function runWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  async function runNext() {
+    const i = next++;
+    if (i >= items.length) return;
+    results[i] = await worker(items[i], i);
+    await runNext();
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, runNext));
+  return results;
+}
+
+// Fetches a profile's or app policy's real targeting rule (which group(s) it should
+// apply to, plus any per-device overrides) via the /assignment sub-resource. Same
+// shape for both resource kinds, confirmed live against MC_BASE_URL for profiles.
+async function fetchAssignmentRule(token, kind, refId, name, family, qualification) {
+  const path = kind === 'profile'
+    ? `/MobiControl/api/profiles/${encodeURIComponent(refId)}/assignment`
+    : `/MobiControl/api/appManagement/policies/${encodeURIComponent(refId)}/assignment`;
+  const res = await fetch(`${MC_BASE_URL}${path}`,
+    { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } });
+  if (!res.ok) return null; // skip items we can't read rather than failing the whole audit
+  const asg = await res.json();
+  if (!asg) return null; // unassigned/draft items return HTTP 200 with a null body
+  return {
+    refId,
+    name,
+    family, // 'AndroidPlus' | 'Apple' — must match device.platform or it's never expected
+    qualification, // e.g. 'AppleIOS' vs 'AppleMACUser'/'AppleMACDevice' — Apple covers both iOS and macOS
+    targetGroups: (asg.TargetDeviceGroups || []).map((g) => ({ path: g.DeviceGroupPath || '', excluded: !!g.Excluded })),
+    targetDevices: (asg.TargetDevices || []).map((d) => ({ deviceId: d.DeviceId, excluded: !!d.Excluded })),
+  };
+}
+
+// Apple's DeviceFamily lumps iPhones/iPads and Macs together, so a device also
+// needs an iOS-vs-macOS bucket (derived from its model string) to compare against
+// a profile/policy's DeviceFamilyQualification (AppleIOS vs AppleMACUser/Device).
+function appleSubFamily(device) {
+  if (device.platform !== 'Apple') return null;
+  return /\bmac/i.test(device.model || '') ? 'mac' : 'ios';
+}
+
+// Resolves whether a device is actually expected to have a given profile/policy,
+// using MobiControl's real targeting semantics: platform must match first (a Mac
+// profile can never apply to an Android scanner even if the group path matches);
+// then an explicit per-device override (TargetDevices) always wins; otherwise the
+// MOST SPECIFIC matching group path (longest prefix of the device's group path)
+// decides, since a child group can be excluded from a broader parent assignment.
+function isExpected(rule, device) {
+  if (rule.family && device.platform && rule.family !== device.platform) return false;
+  if (rule.family === 'Apple' && rule.qualification) {
+    // Profiles use DeviceFamilyQualification ("AppleMACUser"/"AppleMACDevice"/"AppleIOS");
+    // app policies use Kind ("AppleMac"/"AppleIos") — both handled by the same regex test.
+    const wantsMac = /mac/i.test(rule.qualification);
+    const wantsIos = /ios/i.test(rule.qualification);
+    const deviceSub = appleSubFamily(device);
+    if (wantsMac && deviceSub !== 'mac') return false;
+    if (wantsIos && deviceSub !== 'ios') return false;
+  }
+
+  const deviceOverride = rule.targetDevices.find((td) => td.deviceId === device.id);
+  if (deviceOverride) return !deviceOverride.excluded;
+
+  const groupPath = device.groupPath || '';
+  let best = null;
+  for (const g of rule.targetGroups) {
+    if (!g.path) continue;
+    const matches = groupPath === g.path || groupPath.startsWith(g.path + '\\') || groupPath.startsWith(g.path + '/');
+    if (!matches) continue;
+    if (!best || g.path.length > best.path.length) best = g;
+  }
+  return best ? !best.excluded : false;
+}
+
+// Human-readable platform scope for a coverage row, so a profile/policy that only
+// ever applies to (say) Android devices doesn't read as "missing" on Apple ones —
+// it was simply never meant to reach them.
+function scopeLabel(rule) {
+  if (rule.family === 'AndroidPlus') return 'Android';
+  if (rule.family === 'Apple') {
+    const wantsMac = /mac/i.test(rule.qualification || '');
+    const wantsIos = /ios/i.test(rule.qualification || '');
+    if (wantsMac && !wantsIos) return 'Apple (macOS)';
+    if (wantsIos && !wantsMac) return 'Apple (iOS)';
+    return 'Apple (iOS + macOS)';
+  }
+  return 'All platforms';
+}
+
+// Device audit — compares each device's ACTUAL profiles/app policies against what
+// MobiControl's real targeting rules say it SHOULD have (via /assignment), so gaps
+// name the specific missing profile/policy instead of a bare yes/no flag. Also
+// flags devices offline beyond the staleness threshold.
+app.get('/api/reports/device-audit', async (req, res) => {
+  if (!MC_BASE_URL || !MC_CLIENT_ID || !MC_CLIENT_SECRET || !MC_USERNAME || !MC_PASSWORD) {
+    return res.status(503).json({ error: 'MobiControl credentials not fully configured in .env (need MC_CLIENT_ID, MC_CLIENT_SECRET, MC_USERNAME, MC_PASSWORD)' });
+  }
+  try {
+    const staleDays = Number(req.query.staleDays) > 0 ? Number(req.query.staleDays) : 7;
+    const staleMs = staleDays * 24 * 60 * 60 * 1000;
+
+    const token = await getMcToken();
+    const rawDevices = await fetchAllMcDevices();
+    const devices = rawDevices.map(processMcDevice);
+    const now = Date.now();
+    devices.forEach((d) => {
+      d.offlineDurationMs = !d.isOnline && d.lastCheckIn ? now - new Date(d.lastCheckIn).getTime() : null;
+      d.offlineDurationLabel = formatDuration(d.offlineDurationMs);
+    });
+
+    // Bulk-fetch every profile and app policy, then resolve each one's real
+    // targeting rule. This is the "baseline" — small (tens of items), unlike the
+    // per-device loop below, so full concurrency is fine.
+    const [profilesRaw, androidPolicies, applePolicies] = await Promise.all([
+      (async () => {
+        const all = [];
+        let skip = 0;
+        const take = 200;
+        while (true) {
+          const r = await fetch(`${MC_BASE_URL}/MobiControl/api/profiles?skip=${skip}&take=${take}`,
+            { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } });
+          if (!r.ok) throw new Error(`MC profiles list fetch failed (${r.status}): ${await r.text()}`);
+          const raw = await r.json();
+          const page = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
+          all.push(...page);
+          if (page.length < take) break;
+          skip += take;
+        }
+        return all;
+      })(),
+      fetchAllAndroidAppPolicies(),
+      fetchAllApplePolicies(),
+    ]);
+    // Tag each policy with the family it was fetched under (the list split is the
+    // source of truth for platform — policies have no DeviceFamily field of their own).
+    androidPolicies.forEach((p) => { p._family = 'AndroidPlus'; });
+    applePolicies.forEach((p) => { p._family = 'Apple'; });
+    const policiesRaw = [...androidPolicies, ...applePolicies];
+
+    const [profileRules, policyRules] = await Promise.all([
+      runWithConcurrency(profilesRaw, 8, (p) => fetchAssignmentRule(token, 'profile', p.ReferenceId, p.Name, p.DeviceFamily, p.DeviceFamilyQualification)),
+      runWithConcurrency(policiesRaw, 8, (p) => fetchAssignmentRule(token, 'policy', p.ReferenceId, p.Name, p._family, p.Kind)),
+    ]);
+    const validProfileRules = profileRules.filter(Boolean);
+    const validPolicyRules = policyRules.filter(Boolean);
+
+    const audited = await runWithConcurrency(devices, 8, async (d) => {
+      const [profilesRes, policiesRes] = await Promise.all([
+        fetch(`${MC_BASE_URL}/MobiControl/api/devices/${encodeURIComponent(d.id)}/profiles`,
+          { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }),
+        fetch(`${MC_BASE_URL}/MobiControl/api/devices/${encodeURIComponent(d.id)}/appPolicies`,
+          { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }),
+      ]);
+
+      let actualProfiles = [];
+      let actualPolicies = [];
+      let fetchError = null;
+      if (profilesRes.ok) actualProfiles = await profilesRes.json();
+      else fetchError = `profiles ${profilesRes.status}`;
+      if (policiesRes.ok) actualPolicies = await policiesRes.json();
+      else fetchError = fetchError ? `${fetchError}, appPolicies ${policiesRes.status}` : `appPolicies ${policiesRes.status}`;
+
+      const actualProfileIds = new Set((Array.isArray(actualProfiles) ? actualProfiles : []).map((p) => p.ReferenceId));
+      const actualPolicyIds = new Set((Array.isArray(actualPolicies) ? actualPolicies : []).map((p) => p.ReferenceId));
+
+      const missingProfiles = validProfileRules
+        .filter((rule) => isExpected(rule, d) && !actualProfileIds.has(rule.refId))
+        .map((rule) => rule.name);
+      const missingAppPolicies = validPolicyRules
+        .filter((rule) => isExpected(rule, d) && !actualPolicyIds.has(rule.refId))
+        .map((rule) => rule.name);
+
+      const isStale = !d.isOnline && d.offlineDurationMs !== null && d.offlineDurationMs > staleMs;
+
+      return {
+        id: d.id,
+        name: d.name,
+        group: d.group,
+        groupPath: d.groupPath,
+        model: d.model,
+        isOnline: d.isOnline,
+        lastCheckIn: d.lastCheckIn,
+        offlineDurationLabel: d.offlineDurationLabel,
+        missingProfiles,
+        missingAppPolicies,
+        isStale,
+        fetchError,
+        actualProfileIds,
+        actualPolicyIds,
+      };
+    });
+
+    const flagged = audited.filter((d) => d.missingProfiles.length || d.missingAppPolicies.length || d.isStale || d.fetchError);
+
+    // Per-group rollup so patterns (a whole group missing the same item) are
+    // visible at a glance instead of only as a flat per-device list.
+    const groupGapCounts = new Map(); // "group||kind||name" -> count
+    flagged.forEach((d) => {
+      d.missingProfiles.forEach((name) => {
+        const key = `${d.group}||Profile||${name}`;
+        groupGapCounts.set(key, (groupGapCounts.get(key) || 0) + 1);
+      });
+      d.missingAppPolicies.forEach((name) => {
+        const key = `${d.group}||App Policy||${name}`;
+        groupGapCounts.set(key, (groupGapCounts.get(key) || 0) + 1);
+      });
+    });
+    const groupTotals = new Map();
+    devices.forEach((d) => groupTotals.set(d.group, (groupTotals.get(d.group) || 0) + 1));
+    const groupGaps = [...groupGapCounts.entries()]
+      .map(([key, count]) => {
+        const [group, kind, name] = key.split('||');
+        return { group, kind, name, missingCount: count, totalInGroup: groupTotals.get(group) || 0 };
+      })
+      .sort((a, b) => b.missingCount - a.missingCount);
+
+    // Coverage: for every profile/app policy with a real targeting rule, how many
+    // devices ACTUALLY have it vs. how many are expected to, broken down per group
+    // down to the device level — so "missing" means a device MobiControl's own
+    // targeting rule expects to have it, but doesn't (not just "this group has
+    // fewer than that group"). Groups a rule was never meant to reach (e.g. a
+    // non-RFID scan gun model excluded from an RFID profile) simply never appear
+    // in expectedDevices for that group, so they're correctly absent from gaps.
+    // A rule that expects it nowhere and is actually installed nowhere is config
+    // drift — defined in MobiControl but never deployed to anything.
+    const deviceById = new Map(devices.map((d) => [d.id, d]));
+    // Staging devices aren't in production use yet, so they'd skew both the
+    // numerator and denominator of coverage math with gaps that aren't real.
+    // Matched on the leaf group name (same value shown in the group column),
+    // not groupPath, since "Master Electronics - Staging" is itself a leaf
+    // group name rather than a full MobiControl tree path.
+    const STAGING_GROUP_NAME = 'Master Electronics - Staging';
+    const coverageAudited = audited.filter((d) => d.group !== STAGING_GROUP_NAME);
+    function buildCoverage(rules, kind, idKey) {
+      return rules.map((rule) => {
+        // Keyed by group+model, not just group — some rules target specific
+        // device models within a physical group (e.g. one scan gun model but
+        // not another), so lumping every model together under one group row
+        // would hide that split.
+        // Keyed by group+model so every device lands in exactly one row: a
+        // group+model with at least one expected device is an in-scope row
+        // (`groups`), everything else is an out-of-scope row (`excludedGroups`).
+        // Previously a group+model with zero expected devices but one stray
+        // "has it anyway" device produced a phantom 0/0 row in `groups` AND a
+        // separate entry in `excludedGroups` for its other devices — same
+        // group, split across two tables.
+        const groupMap = new Map(); // "group||model" -> { model, actualDevices, missingDevices, extraDevices, excludedDevices, expectedCount }
+        let totalActual = 0; // devices that have it AND are expected to (real coverage numerator)
+        let totalExpected = 0;
+        let totalExtra = 0; // has it but out of scope for this rule — not a gap, just a surprise install
+        let totalExcluded = 0; // out of scope and doesn't have it — not relevant to this rule at all
+        coverageAudited.forEach((d) => {
+          const model = d.model || 'Unknown';
+          const groupKey = `${d.group}||${model}`;
+          const has = d[idKey].has(rule.refId);
+          const expected = isExpected(rule, deviceById.get(d.id) || d);
+          if (expected) totalExpected += 1;
+          if (has && expected) totalActual += 1;
+          if (has && !expected) totalExtra += 1;
+          if (!has && !expected) totalExcluded += 1;
+          if (!groupMap.has(groupKey)) groupMap.set(groupKey, { group: d.group, model, actualDevices: [], missingDevices: [], extraDevices: [], excludedDevices: [], expectedCount: 0 });
+          const g = groupMap.get(groupKey);
+          // { id, name } instead of a bare name so the UI can link each
+          // device tag to /api/mc/devices/{id} for a detail popup.
+          const deviceRef = { id: d.id, name: d.name };
+          if (expected) {
+            g.expectedCount += 1;
+            if (has) g.actualDevices.push(deviceRef); else g.missingDevices.push(deviceRef);
+          } else if (has) {
+            g.extraDevices.push(deviceRef);
+          } else {
+            g.excludedDevices.push(deviceRef);
+          }
+        });
+        const allGroupRows = [...groupMap.values()];
+        const groups = allGroupRows
+          .filter((g) => g.expectedCount > 0)
+          .map((g) => ({
+            group: g.group,
+            model: g.model,
+            actualCount: g.actualDevices.length,
+            expectedCount: g.expectedCount,
+            missingCount: g.missingDevices.length,
+            extraCount: g.extraDevices.length,
+            actualDevices: g.actualDevices,
+            missingDevices: g.missingDevices,
+            extraDevices: g.extraDevices,
+          }))
+          // Sorted by group first (not worst-missing-first) so the UI can display
+          // every model for a group as one contiguous block instead of repeating
+          // the group name once per model.
+          .sort((a, b) => a.group.localeCompare(b.group) || b.missingCount - a.missingCount || a.model.localeCompare(b.model));
+        const excludedGroups = allGroupRows
+          .filter((g) => g.expectedCount === 0)
+          .map((g) => ({
+            group: g.group,
+            model: g.model,
+            count: g.excludedDevices.length,
+            devices: g.excludedDevices,
+            extraCount: g.extraDevices.length,
+            extraDevices: g.extraDevices,
+          }))
+          // Same group-first ordering as `groups` above, for the same reason.
+          .sort((a, b) => a.group.localeCompare(b.group) || b.count - a.count || a.model.localeCompare(b.model));
+        return {
+          name: rule.name,
+          kind,
+          scope: scopeLabel(rule),
+          totalActual,
+          totalExpected,
+          totalExtra,
+          totalMissing: groups.reduce((sum, g) => sum + g.missingCount, 0),
+          globalPct: totalExpected ? Math.round((totalActual / totalExpected) * 100) : (totalActual || totalExtra ? null : 0),
+          groups,
+          totalExcluded,
+          excludedGroups,
+          isDriftUntargeted: totalExpected === 0 && totalActual === 0 && totalExtra === 0,
+        };
+      });
+    }
+    const coverage = [
+      ...buildCoverage(validProfileRules, 'Profile', 'actualProfileIds'),
+      ...buildCoverage(validPolicyRules, 'App Policy', 'actualPolicyIds'),
+    ];
+
+    res.json({
+      devices: flagged.map(({ actualProfileIds, actualPolicyIds, ...d }) => d),
+      groupGaps,
+      coverage,
+      totalDevices: devices.length,
+      flaggedCount: flagged.length,
+      staleDays,
+      lastUpdated: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error('[/api/reports/device-audit]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── Custom reports (user-created report profiles) ─────────────────────────
+
+function applyReportFilters(devices, filters) {
+  if (!Array.isArray(filters) || !filters.length) return devices;
+  return devices.filter((d) => filters.every((f) => {
+    const val = d[f.field];
+    switch (f.operator) {
+      case 'equals':       return String(val ?? '').toLowerCase() === String(f.value ?? '').toLowerCase();
+      case 'contains':     return String(val ?? '').toLowerCase().includes(String(f.value ?? '').toLowerCase());
+      case 'gt':           return Number(val) > Number(f.value);
+      case 'lt':           return Number(val) < Number(f.value);
+      case 'isTrue':       return !!val;
+      case 'isFalse':      return !val;
+      default:             return true;
+    }
+  }));
+}
+
+app.get('/api/custom-reports', (req, res) => {
+  const rows = db.prepare('SELECT id, name, config, created_at FROM custom_reports ORDER BY created_at').all();
+  res.json({ reports: rows.map((r) => ({ id: r.id, name: r.name, config: JSON.parse(r.config), createdAt: r.created_at })) });
+});
+
+app.post('/api/custom-reports', (req, res) => {
+  const { name, config } = req.body || {};
+  if (!name || !name.trim()) return res.status(400).json({ error: 'name is required' });
+  if (!config || typeof config !== 'object') return res.status(400).json({ error: 'config is required' });
+  const info = db.prepare('INSERT INTO custom_reports (name, config, created_at) VALUES (?, ?, ?)')
+    .run(name.trim(), JSON.stringify(config), new Date().toISOString());
+  res.json({ id: info.lastInsertRowid });
+});
+
+app.put('/api/custom-reports/:id', (req, res) => {
+  const { name, config } = req.body || {};
+  if (!name || !name.trim()) return res.status(400).json({ error: 'name is required' });
+  if (!config || typeof config !== 'object') return res.status(400).json({ error: 'config is required' });
+  db.prepare('UPDATE custom_reports SET name = ?, config = ? WHERE id = ?')
+    .run(name.trim(), JSON.stringify(config), req.params.id);
+  res.json({ ok: true });
+});
+
+app.delete('/api/custom-reports/:id', (req, res) => {
+  db.prepare('DELETE FROM custom_reports WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+app.get('/api/custom-reports/:id/data', async (req, res) => {
+  if (!MC_BASE_URL || !MC_CLIENT_ID || !MC_CLIENT_SECRET || !MC_USERNAME || !MC_PASSWORD) {
+    return res.status(503).json({ error: 'MobiControl credentials not fully configured in .env (need MC_CLIENT_ID, MC_CLIENT_SECRET, MC_USERNAME, MC_PASSWORD)' });
+  }
+  const row = db.prepare('SELECT config FROM custom_reports WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Report not found' });
+  try {
+    const config  = JSON.parse(row.config);
+    const devices = applyReportFilters(await getReportableDevices(), config.filters);
+    res.json({ devices, lastUpdated: new Date().toISOString() });
+  } catch (err) {
+    console.error('[/api/custom-reports/:id/data]', err.message);
     res.status(500).json({ error: err.message });
   }
 });
@@ -1485,7 +2106,11 @@ app.get('/api/mc/apps/ios-enterprise/:referenceId/icon', async (req, res) => {
 // (iOS) app management policy — so this mirrors fetchAllMcPlayStoreApps: walk
 // every "Apple" family policy's app list and dedup by StrongId (the app's
 // bundle identifier), normalizing fields to match the Android enterprise shape.
-async function fetchAllApplePolicies() {
+function fetchAllApplePolicies() {
+  return mcAppsCached('policies:apple', fetchAllApplePoliciesLive);
+}
+
+async function fetchAllApplePoliciesLive() {
   const token = await getMcToken();
   const all = [];
   const take = 200;
@@ -1509,18 +2134,29 @@ async function fetchAllApplePolicies() {
   return all;
 }
 
+// Apple policies are split by Kind: AppleIOS policies only answer on the
+// apple/iOS/... endpoint and AppleMac policies only on apple/macOS/... (the other
+// one returns 403). Returns the parsed app list, or null if it can't be read.
+// When kind is unknown (e.g. a bare policy id), try iOS first, then macOS.
+function fetchApplePolicyApps(token, referenceId, kind) {
+  const families = kind === 'AppleMac' ? ['macOS'] : kind === 'AppleIOS' ? ['iOS'] : ['iOS', 'macOS'];
+  return mcAppsCached(`apple-apps:${referenceId}:${families.join('+')}`, async () => {
+    for (const fam of families) {
+      const raw = await mcGetJsonOrNull(`/appManagement/apple/${fam}/policies/${encodeURIComponent(referenceId)}/apps`, token);
+      if (raw) return raw;
+    }
+    return null;
+  });
+}
+
 async function fetchAllMcAppleStoreApps() {
   const token = await getMcToken();
   const policies = await fetchAllApplePolicies();
   const byBundleId = new Map();
 
   for (const policy of policies) {
-    const res = await fetch(
-      `${MC_BASE_URL}/MobiControl/api/appManagement/apple/iOS/policies/${encodeURIComponent(policy.ReferenceId)}/apps`,
-      { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-    );
-    if (!res.ok) continue; // skip policies we can't read rather than failing the whole catalog
-    const raw  = await res.json();
+    const raw = await fetchApplePolicyApps(token, policy.ReferenceId, policy.Kind);
+    if (!raw) continue; // skip policies we can't read rather than failing the whole catalog
     const list = raw.AppleStoreApplications || [];
     list.forEach((entry) => {
       const meta = entry.ApplicationMetadata;
@@ -1560,12 +2196,8 @@ app.get('/api/mc/apps/apple/active-status', async (req, res) => {
     };
 
     for (const policy of candidates) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/apple/iOS/policies/${encodeURIComponent(policy.ReferenceId)}/apps`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue; // skip policies we can't read rather than failing the whole lookup
-      const raw = await appsRes.json();
+      const raw = await fetchApplePolicyApps(token, policy.ReferenceId, policy.Kind);
+      if (!raw) continue; // skip policies we can't read rather than failing the whole lookup
 
       (raw.AppleStoreApplications || []).forEach((entry) => {
         const meta = entry.ApplicationMetadata;
@@ -1630,12 +2262,8 @@ async function fetchAllMcPlayStoreApps() {
   const byPackageId = new Map();
 
   for (const policy of policies) {
-    const res = await fetch(
-      `${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(policy.ReferenceId)}/apps/googlePlayStore`,
-      { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-    );
-    if (!res.ok) continue; // skip policies we can't read rather than failing the whole catalog
-    const raw  = await res.json();
+    const raw = await fetchAndroidPolicyApps(token, policy.ReferenceId, 'googlePlayStore');
+    if (!raw) continue; // skip policies we can't read rather than failing the whole catalog
     const list = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
     list.forEach((a) => {
       if (!a.AppPackageId) return;
@@ -1675,12 +2303,8 @@ app.get('/api/mc/apps/enterprise/:appId/configs', async (req, res) => {
     const configs = [];
 
     for (const policy of policies) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(policy.ReferenceId)}/apps/enterprise`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue;
-      const raw  = await appsRes.json();
+      const raw = await fetchAndroidPolicyApps(token, policy.ReferenceId, 'enterprise');
+      if (!raw) continue;
       const list = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
       const match = list.find((a) => a.ReferenceId === appId || a.AppPackageId === appId);
       if (!match) continue;
@@ -1716,12 +2340,8 @@ app.get('/api/mc/apps/apple/:appId/applied-to', async (req, res) => {
 
     const matchedPolicies = [];
     for (const policy of policies) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/apple/iOS/policies/${encodeURIComponent(policy.ReferenceId)}/apps`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue;
-      const raw = await appsRes.json();
+      const raw = await fetchApplePolicyApps(token, policy.ReferenceId, policy.Kind);
+      if (!raw) continue;
       const storeMatch = (raw.AppleStoreApplications || []).some((entry) =>
         entry.ApplicationMetadata && entry.ApplicationMetadata.ReferenceId === appId);
       const entMatch = (raw.EnterpriseApplications || []).some((entry) =>
@@ -1732,12 +2352,8 @@ app.get('/api/mc/apps/apple/:appId/applied-to', async (req, res) => {
     const groupsMap = new Map();
     const devices = [];
     for (const policy of matchedPolicies) {
-      const asgRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/policies/${encodeURIComponent(policy.ReferenceId)}/assignment`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!asgRes.ok) continue;
-      const asg = await asgRes.json();
+      const asg = await fetchPolicyAssignment(token, policy.ReferenceId);
+      if (!asg) continue;
 
       (asg.TargetDeviceGroups || []).forEach((g) => {
         if (!g.DeviceGroupPath) return;
@@ -1794,12 +2410,8 @@ app.get('/api/mc/apps/apple/:appId/configs', async (req, res) => {
     const configs = [];
 
     for (const policy of candidates) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/apple/iOS/policies/${encodeURIComponent(policy.ReferenceId)}/apps`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue;
-      const raw = await appsRes.json();
+      const raw = await fetchApplePolicyApps(token, policy.ReferenceId, policy.Kind);
+      if (!raw) continue;
 
       const storeMatch = (raw.AppleStoreApplications || []).find((entry) =>
         entry.ApplicationMetadata && entry.ApplicationMetadata.ReferenceId === appId);
@@ -1849,12 +2461,8 @@ app.get('/api/mc/apps/googleplay/active-status', async (req, res) => {
     const statuses = {}; // appPackageId -> { active, policies: [{referenceId, name, status}] }
 
     for (const policy of policies) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(policy.ReferenceId)}/apps/googlePlayStore`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue;
-      const raw  = await appsRes.json();
+      const raw = await fetchAndroidPolicyApps(token, policy.ReferenceId, 'googlePlayStore');
+      if (!raw) continue;
       const list = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
 
       list.forEach((a) => {
@@ -1884,12 +2492,8 @@ app.get('/api/mc/apps/googleplay/:appPackageId/applied-to', async (req, res) => 
 
     const matchedPolicies = [];
     for (const policy of policies) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(policy.ReferenceId)}/apps/googlePlayStore`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue;
-      const raw  = await appsRes.json();
+      const raw = await fetchAndroidPolicyApps(token, policy.ReferenceId, 'googlePlayStore');
+      if (!raw) continue;
       const list = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
       if (list.some((a) => a.AppPackageId === appPackageId)) matchedPolicies.push(policy);
     }
@@ -1897,12 +2501,8 @@ app.get('/api/mc/apps/googleplay/:appPackageId/applied-to', async (req, res) => 
     const groupsMap = new Map();
     const devices = [];
     for (const policy of matchedPolicies) {
-      const asgRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/policies/${encodeURIComponent(policy.ReferenceId)}/assignment`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!asgRes.ok) continue;
-      const asg = await asgRes.json();
+      const asg = await fetchPolicyAssignment(token, policy.ReferenceId);
+      if (!asg) continue;
 
       (asg.TargetDeviceGroups || []).forEach((g) => {
         if (!g.DeviceGroupPath) return;
@@ -1959,12 +2559,8 @@ app.get('/api/mc/apps/googleplay/:appPackageId/configs', async (req, res) => {
     const configs = [];
 
     for (const policy of policies) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(policy.ReferenceId)}/apps/googlePlayStore`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue;
-      const raw  = await appsRes.json();
+      const raw = await fetchAndroidPolicyApps(token, policy.ReferenceId, 'googlePlayStore');
+      if (!raw) continue;
       const list = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
       const match = list.find((a) => a.AppPackageId === appPackageId);
       if (!match) continue;
@@ -2009,7 +2605,57 @@ app.get('/api/mc/apps/enterprise/:referenceId/icon', async (req, res) => {
   }
 });
 
-async function fetchAllAndroidAppPolicies() {
+// ─── App management read cache ───────────────────────────────────────────────
+// The Apps and App Policies tabs (and their per-app drill-downs) walk the same
+// policy lists, per-policy app lists and assignments over and over. Cache those
+// reads briefly; concurrent callers share one in-flight request. Errors and
+// unreadable (null) results aren't cached. Callers get a copy, so mutating a
+// result (e.g. Device Audit tagging _family) can't leak into the cache.
+const MC_APPS_CACHE_TTL_MS = 5 * 60 * 1000;
+const mcAppsCache = new Map(); // key -> { promise, expiresAt }
+
+function mcAppsCached(key, fn) {
+  let hit = mcAppsCache.get(key);
+  if (!hit || Date.now() >= hit.expiresAt) {
+    const promise = fn().then(
+      (v) => { if (v == null && mcAppsCache.get(key) === entry) mcAppsCache.delete(key); return v; },
+      (err) => { if (mcAppsCache.get(key) === entry) mcAppsCache.delete(key); throw err; },
+    );
+    const entry = { promise, expiresAt: Date.now() + MC_APPS_CACHE_TTL_MS };
+    mcAppsCache.set(key, entry);
+    hit = entry;
+  }
+  return hit.promise.then((v) => (v == null ? v : structuredClone(v)));
+}
+
+async function mcGetJsonOrNull(path, token) {
+  const res = await fetch(`${MC_BASE_URL}/MobiControl/api${path}`,
+    { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } });
+  if (!res.ok) return null;
+  return res.json(); // may itself be null (e.g. /assignment on an unassigned policy)
+}
+
+// source: 'enterprise' | 'googlePlayStore'. Returns the raw response or null if unreadable.
+function fetchAndroidPolicyApps(token, referenceId, source) {
+  return mcAppsCached(`android-apps:${referenceId}:${source}`, () =>
+    mcGetJsonOrNull(`/appManagement/android/policies/${encodeURIComponent(referenceId)}/apps/${source}`, token));
+}
+
+function fetchPolicyAssignment(token, referenceId) {
+  return mcAppsCached(`assignment:${referenceId}`, () =>
+    mcGetJsonOrNull(`/appManagement/policies/${encodeURIComponent(referenceId)}/assignment`, token));
+}
+
+app.post('/api/mc/apps/cache/clear', (req, res) => {
+  mcAppsCache.clear();
+  res.json({ ok: true });
+});
+
+function fetchAllAndroidAppPolicies() {
+  return mcAppsCached('policies:android', fetchAllAndroidAppPoliciesLive);
+}
+
+async function fetchAllAndroidAppPoliciesLive() {
   const token = await getMcToken();
   const all = [];
   const take = 200;
@@ -2048,12 +2694,8 @@ app.get('/api/mc/apps/enterprise/:appId/applied-to', async (req, res) => {
 
     const matchedPolicies = [];
     for (const policy of candidates) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(policy.ReferenceId)}/apps/enterprise`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue; // skip policies we can't read rather than failing the whole lookup
-      const raw  = await appsRes.json();
+      const raw = await fetchAndroidPolicyApps(token, policy.ReferenceId, 'enterprise');
+      if (!raw) continue; // skip policies we can't read rather than failing the whole lookup
       const list = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
       const found = list.some((a) => a.ReferenceId === appId || a.AppPackageId === appId);
       if (found) matchedPolicies.push(policy);
@@ -2062,12 +2704,8 @@ app.get('/api/mc/apps/enterprise/:appId/applied-to', async (req, res) => {
     const groupsMap = new Map(); // DeviceGroupPath -> { path, excluded }
     const devices = [];
     for (const policy of matchedPolicies) {
-      const asgRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/policies/${encodeURIComponent(policy.ReferenceId)}/assignment`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!asgRes.ok) continue;
-      const asg = await asgRes.json();
+      const asg = await fetchPolicyAssignment(token, policy.ReferenceId);
+      if (!asg) continue;
 
       (asg.TargetDeviceGroups || []).forEach((g) => {
         if (!g.DeviceGroupPath) return;
@@ -2124,12 +2762,8 @@ app.get('/api/mc/apps/enterprise/active-status', async (req, res) => {
     const statuses = {}; // appId -> { active, policies: [{referenceId, name, status}] }
 
     for (const policy of candidates) {
-      const appsRes = await fetch(
-        `${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(policy.ReferenceId)}/apps/enterprise`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-      );
-      if (!appsRes.ok) continue; // skip policies we can't read rather than failing the whole lookup
-      const raw  = await appsRes.json();
+      const raw = await fetchAndroidPolicyApps(token, policy.ReferenceId, 'enterprise');
+      if (!raw) continue; // skip policies we can't read rather than failing the whole lookup
       const list = Array.isArray(raw) ? raw : (raw.items || raw.data || []);
 
       list.forEach((a) => {
@@ -2207,34 +2841,29 @@ app.get('/api/mc/apps/policies/:id/apps', async (req, res) => {
     const apps = [];
 
     if (family === 'Android') {
-      const [entRes, playRes] = await Promise.all([
-        fetch(`${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(req.params.id)}/apps/enterprise`,
-          { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }),
-        fetch(`${MC_BASE_URL}/MobiControl/api/appManagement/android/policies/${encodeURIComponent(req.params.id)}/apps/googlePlayStore`,
-          { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }),
+      const [entRaw, playRaw] = await Promise.all([
+        fetchAndroidPolicyApps(token, req.params.id, 'enterprise'),
+        fetchAndroidPolicyApps(token, req.params.id, 'googlePlayStore'),
       ]);
-      if (entRes.ok) {
-        const raw = await entRes.json();
-        (Array.isArray(raw) ? raw : (raw.items || raw.data || [])).forEach((a) =>
-          apps.push({ name: a.AppName, packageId: a.AppPackageId, version: a.AppVersion, source: 'Enterprise' }));
+      if (entRaw) {
+        (Array.isArray(entRaw) ? entRaw : (entRaw.items || entRaw.data || [])).forEach((a) =>
+          apps.push({ name: a.AppName, packageId: a.AppPackageId, version: a.AppVersion, source: 'Enterprise', referenceId: a.ReferenceId }));
       }
-      if (playRes.ok) {
-        const raw = await playRes.json();
-        (Array.isArray(raw) ? raw : (raw.items || raw.data || [])).forEach((a) =>
+      if (playRaw) {
+        (Array.isArray(playRaw) ? playRaw : (playRaw.items || playRaw.data || [])).forEach((a) =>
           apps.push({ name: a.AppName, packageId: a.AppPackageId, version: a.AppVersion, source: 'GooglePlayStore' }));
       }
     } else {
-      const r = await fetch(`${MC_BASE_URL}/MobiControl/api/appManagement/apple/iOS/policies/${encodeURIComponent(req.params.id)}/apps`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } });
-      if (r.ok) {
-        const raw = await r.json();
+      const raw = await fetchApplePolicyApps(token, req.params.id);
+      if (raw) {
         (raw.AppleStoreApplications || []).forEach((entry) => {
           const meta = entry.ApplicationMetadata || {};
-          apps.push({ name: meta.Name, packageId: meta.StrongId, version: meta.Version, source: 'AppleAppStore' });
+          apps.push({ name: meta.Name, packageId: meta.StrongId, version: meta.Version, source: 'AppleAppStore', referenceId: meta.ReferenceId });
         });
         (raw.EnterpriseApplications || []).forEach((entry) => {
           const meta = entry.ApplicationMetadata || entry;
-          apps.push({ name: meta.Name, packageId: meta.StrongId || meta.ApplicationIdOrUrl, version: meta.Version, source: 'Enterprise' });
+          // macOS policy entries come back with Name: null — fall back to the bundle id.
+          apps.push({ name: meta.Name || meta.StrongId, packageId: meta.StrongId || meta.ApplicationIdOrUrl, version: meta.Version, source: 'Enterprise', referenceId: meta.ReferenceId || entry.ReferenceId });
         });
       }
     }
@@ -2254,15 +2883,8 @@ app.get('/api/mc/apps/policies/:id/applied-to', async (req, res) => {
   }
   try {
     const token = await getMcToken();
-    const asgRes = await fetch(
-      `${MC_BASE_URL}/MobiControl/api/appManagement/policies/${encodeURIComponent(req.params.id)}/assignment`,
-      { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } }
-    );
-    if (!asgRes.ok) {
-      const text = await asgRes.text();
-      return res.status(asgRes.status).json({ error: text });
-    }
-    const asg = await asgRes.json();
+    // null = unassigned/draft policy (MC returns a JSON null body) or unreadable — show as no targets.
+    const asg = (await fetchPolicyAssignment(token, req.params.id)) || {};
     const groups = (asg.TargetDeviceGroups || []).filter((g) => !g.Excluded).map((g) => g.DeviceGroupPath);
     const devices = (asg.TargetDevices || []).filter((d) => !d.Excluded).map((d) => ({
       deviceId: d.DeviceId, deviceName: d.DeviceName || '', parentPath: d.ParentPath || '',
@@ -2582,6 +3204,430 @@ app.post('/api/portals/settings', (req, res) => {
 // Start auto-schedulers
 schedulePingRun();
 schedulePortalRun();
+
+// ─── Zebra Updates (LifeGuard OS release tracking) ───────────────────────────
+
+const zebra = require('./lib/zebra-updates');
+
+const ZEBRA_STORE_PATH    = path.join(__dirname, 'data', 'zebra-updates.json');
+const ZEBRA_NOTES_BASE    = 'https://www.zebra.com/content/dam/support-dam/en/documentation/unrestricted/release-notes';
+const ZEBRA_CATALOG_PATH  = path.join(__dirname, 'data', 'zebra-catalog.json');
+const ZEBRA_CATALOG_TTL_MS = 6 * 60 * 60 * 1000;
+const ZEBRA_HTTP_HEADERS  = { 'User-Agent': 'Mozilla/5.0 soti-dashboard', Accept: 'application/json, */*' };
+const ZEBRA_SUPPORT_PATH  = '/us/en/support-downloads/mobile-computers/handheld';
+// SOTI model name -> Zebra's support page and the model name Zebra uses in its download feed.
+// A fleet model missing here still shows in the tab, just without a "latest from Zebra" lookup.
+const ZEBRA_MODEL_PAGES = {
+  MC3300x: { feedModel: 'MC3300x', slug: 'mc3300x' },
+  MC93:    { feedModel: 'MC9300',  slug: 'mc9300' },
+};
+const ZEBRA_FULL_BUILD_RE = /^\d{2}-\d{2}-\d{2}\.\d{2}-[A-Z]{2}-U\d+(-STD-[A-Z]{3}-\d{2})?$/;
+
+const ZEBRA_DEFAULT_STORE = {
+  // Last known target; replaced automatically by the newest build running on any Zebra gun.
+  currentTarget: '14-41-13.00-UG-U06-STD-HEL-04',
+  // Our own issues to watch for in release notes (not edited from the tab).
+  knownIssues: [
+    { id: 'scan-intermittent', title: 'Intermittent scanner failure', keywords: ['stop scanning', 'scanning intermittently', 'datawedge'] },
+    { id: 'os-update-loop', title: 'OS update re-installs after it already installed', keywords: ['osupdate', 'os update'] },
+  ],
+  releases: [
+    { build: '14-41-13.00-UG-U06-STD-HEL-04', releaseNotesUrl: `${ZEBRA_NOTES_BASE}/0001/HE_FULL_UPDATE_14-41-13.00-UG-U06-STD-HEL-04.pdf`, addedAt: null, parsed: null },
+  ],
+};
+
+function loadZebraStore() {
+  try {
+    return JSON.parse(fs.readFileSync(ZEBRA_STORE_PATH, 'utf8'));
+  } catch (err) {
+    if (err.code !== 'ENOENT') console.error('[zebra] store unreadable, using defaults:', err.message);
+    return JSON.parse(JSON.stringify(ZEBRA_DEFAULT_STORE));
+  }
+}
+
+function saveZebraStore(store) {
+  fs.mkdirSync(path.dirname(ZEBRA_STORE_PATH), { recursive: true });
+  fs.writeFileSync(ZEBRA_STORE_PATH, JSON.stringify(store, null, 2));
+}
+
+function normalizeZebraBuild(input) {
+  const s = String(input || '').trim();
+  if (!ZEBRA_FULL_BUILD_RE.test(s)) return null;
+  return /-STD-/.test(s) ? s : `${s}-STD-HEL-04`;
+}
+
+function isZebraNotesUrl(u) {
+  try {
+    const url = new URL(u);
+    return url.protocol === 'https:' && url.hostname === 'www.zebra.com' && url.pathname.toLowerCase().endsWith('.pdf');
+  } catch { return false; }
+}
+
+async function fetchZebraNotes(url) {
+  const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 soti-dashboard' } });
+  if (!res.ok) throw new Error(`Release notes fetch failed (${res.status})`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > 30 * 1024 * 1024) throw new Error('Release notes PDF too large');
+  if (buf.subarray(0, 4).toString() !== '%PDF') throw new Error('Release notes URL did not return a PDF');
+  const pdfParse = require('pdf-parse/lib/pdf-parse.js');
+  const { text } = await pdfParse(buf);
+  return { ...zebra.parseReleaseNotes(text), fetchedAt: new Date().toISOString() };
+}
+
+async function parseZebraRelease(release) {
+  const candidates = release.releaseNotesUrl
+    ? [release.releaseNotesUrl]
+    : ['/0002', '/0001', ''].map((dir) => `${ZEBRA_NOTES_BASE}${dir}/HE_FULL_UPDATE_${release.build}.pdf`);
+  let lastErr;
+  for (const url of candidates) {
+    try {
+      release.parsed = await fetchZebraNotes(url);
+      release.releaseNotesUrl = url;
+      return release;
+    } catch (err) { lastErr = err; }
+  }
+  throw lastErr;
+}
+
+// Zebra fleet from SOTI, cached briefly so the state and fleet calls share one pull.
+const ZEBRA_FLEET_TTL_MS = 5 * 60 * 1000;
+let zebraFleetCache = null;
+
+async function getZebraFleet(force) {
+  if (!force && zebraFleetCache && Date.now() - zebraFleetCache.at < ZEBRA_FLEET_TTL_MS) return zebraFleetCache;
+  if (!MC_BASE_URL || !MC_CLIENT_ID || !MC_CLIENT_SECRET || !MC_USERNAME || !MC_PASSWORD) {
+    throw new Error('MobiControl credentials not fully configured in .env');
+  }
+  // Filter on the raw manufacturer: processMcDevice drops "Zebra Technologies" from the model text.
+  const devices = (await fetchAllMcDevices())
+    .filter((raw) => /zebra/i.test(raw.Manufacturer || ''))
+    .map(processMcDevice)
+    .map((d) => ({
+      name: d.name,
+      model: d.model.replace(/^\s*Zebra Technologies\s*/i, '').trim(),
+      build: d.firmware,
+      // Last two levels of the SOTI group path, e.g. "Inbound\Stocking".
+      group: String(d.groupPath || d.group || '').split('\\').filter(Boolean).slice(-2).join('\\'),
+      groupPath: String(d.groupPath || d.group || '').replace(/^\\+/, ''),
+      serial: d.serial,
+      androidVersion: d.osVersion,
+      lastCheckIn: d.lastCheckIn,
+      isOnline: d.isOnline,
+    }));
+  let target = null;
+  for (const d of devices) {
+    if (zebra.parseBuildId(d.build) && (!target || zebra.compareBuilds(d.build, target) > 0)) target = d.build;
+  }
+  // Each model's own target: the newest build running on any gun of that model.
+  zebraFleetCache = { at: Date.now(), devices, target, targets: zebra.targetsByModel(devices) };
+  return zebraFleetCache;
+}
+
+// Target = newest build on any gun. Keeps the store in step and lists that build as a release.
+async function syncZebraTarget(store) {
+  let fleet = null;
+  try { fleet = await getZebraFleet(); } catch (err) { console.error('[zebra] fleet unavailable, using last known target:', err.message); }
+  if (!fleet || !fleet.target) return { store, fleet, targetSource: 'last known' };
+  let changed = false;
+  if (store.currentTarget !== fleet.target) { store.currentTarget = fleet.target; changed = true; }
+  if (!store.releases.some((r) => r.build === fleet.target)) {
+    const release = { build: fleet.target, releaseNotesUrl: null, addedAt: new Date().toISOString(), parsed: null };
+    try { await parseZebraRelease(release); } catch (err) { console.error(`[zebra] notes for ${fleet.target}:`, err.message); }
+    store.releases.push(release);
+    changed = true;
+  }
+  if (changed) saveZebraStore(store);
+  return { store, fleet, targetSource: 'fleet' };
+}
+
+app.get('/api/zebra/state', async (req, res) => {
+  const { store, targetSource } = await syncZebraTarget(loadZebraStore());
+  const baseline = normalizeZebraBuild(req.query.baseline) || store.currentTarget;
+  const targetRelease = store.releases.find((r) => r.build === store.currentTarget);
+  const targetConstraints = targetRelease && targetRelease.parsed ? targetRelease.parsed.knownConstraints : null;
+  const sorted = store.releases.slice().sort((a, b) => zebra.compareBuilds(b.build, a.build));
+  const constraintsOf = (r) => (r && r.parsed && Array.isArray(r.parsed.knownConstraints) ? r.parsed.knownConstraints : null);
+  const releases = sorted
+    .map((r, i) => {
+      const sections = r.parsed ? zebra.sectionsBetween(r.parsed.sections, baseline, r.build) : [];
+      const constraints = constraintsOf(r);
+      // This hotfix's own LifeGuard section, and the update it follows (notes list newest first).
+      const own = r.parsed ? r.parsed.sections.find((s) => zebra.compareBuilds(s.build, r.build) === 0) || null : null;
+      const prevSection = r.parsed ? r.parsed.sections.find((s) => zebra.compareBuilds(s.build, r.build) < 0) : null;
+      // Known issues compared with the next older release in the list whose notes have been read.
+      const prevListed = sorted.slice(i + 1).find((p) => constraintsOf(p));
+      return {
+        ownUpdate: own,
+        previousUpdate: prevSection ? prevSection.build : null,
+        previousListed: prevListed ? prevListed.build : null,
+        constraintsVsPrevious: constraints && prevListed ? zebra.diffConstraints(constraintsOf(prevListed), constraints) : null,
+        build: r.build,
+        releaseNotesUrl: r.releaseNotesUrl,
+        releaseDate: r.releaseDate || null,
+        source: r.source || 'manual',
+        addedAt: r.addedAt,
+        parsed: r.parsed ? { securityBulletin: r.parsed.securityBulletin, models: r.parsed.models, fetchedAt: r.parsed.fetchedAt } : null,
+        vsTarget: zebra.compareBuilds(r.build, store.currentTarget),
+        vsBaseline: zebra.compareBuilds(r.build, baseline),
+        sinceBaseline: sections,
+        matches: zebra.matchKnownIssues(sections, store.knownIssues),
+        knownConstraints: constraints,
+        constraintsVsTarget: constraints && targetConstraints ? zebra.diffConstraints(targetConstraints, constraints) : null,
+      };
+    });
+  res.json({ currentTarget: store.currentTarget, targetSource, baseline, knownIssues: store.knownIssues, releases });
+});
+
+app.get('/api/zebra/fleet-builds', async (req, res) => {
+  try {
+    const fleet = await getZebraFleet(req.query.refresh === '1');
+    const { store } = await syncZebraTarget(loadZebraStore());
+    // Status is measured against the device's own model target, not one fleet-wide build.
+    const targetOf = (model) => fleet.targets[model] || null;
+    const vs = (build, model) => (zebra.parseBuildId(build) && targetOf(model) ? zebra.compareBuilds(build, targetOf(model)) : null);
+    const groups = new Map();
+    for (const d of fleet.devices) {
+      const key = `${d.build}|${d.model}`;
+      if (!groups.has(key)) groups.set(key, { build: d.build, model: d.model, total: 0 });
+      groups.get(key).total++;
+    }
+    const builds = [...groups.values()]
+      .map((g) => ({ ...g, vsTarget: vs(g.build, g.model) }))
+      .sort((a, b) => zebra.compareBuilds(b.build, a.build) || a.model.localeCompare(b.model));
+    const devices = fleet.devices
+      .map((d) => ({ ...d, target: targetOf(d.model), vsTarget: vs(d.build, d.model) }))
+      .sort((a, b) => (Date.parse(b.lastCheckIn) || 0) - (Date.parse(a.lastCheckIn) || 0));
+    res.json({ total: fleet.devices.length, target: store.currentTarget, targets: fleet.targets, builds, devices, lastUpdated: new Date(fleet.at).toISOString() });
+  } catch (err) {
+    console.error('[/api/zebra/fleet-builds]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/zebra/releases', async (req, res) => {
+  const build = normalizeZebraBuild(req.body && req.body.build);
+  if (!build) return res.status(400).json({ error: 'Build must look like 14-41-13.00-UG-U06 or 14-41-13.00-UG-U06-STD-HEL-04' });
+  const url = req.body.releaseNotesUrl ? String(req.body.releaseNotesUrl).trim() : '';
+  if (url && !isZebraNotesUrl(url)) return res.status(400).json({ error: 'Release notes URL must be an https://www.zebra.com/...pdf link' });
+
+  const store = loadZebraStore();
+  if (store.releases.some((r) => r.build === build)) return res.status(409).json({ error: `${build} is already listed` });
+  const release = { build, releaseNotesUrl: url || null, addedAt: new Date().toISOString(), parsed: null };
+  try {
+    await parseZebraRelease(release);
+  } catch (err) {
+    return res.status(502).json({ error: `Could not read release notes for ${build}: ${err.message}. Paste the release-notes PDF link from Zebra and try again.` });
+  }
+  store.releases.push(release);
+  saveZebraStore(store);
+  res.json({ ok: true, build });
+});
+
+app.post('/api/zebra/releases/:build/refresh', async (req, res) => {
+  const store = loadZebraStore();
+  const release = store.releases.find((r) => r.build === req.params.build);
+  if (!release) return res.status(404).json({ error: 'Release not found' });
+  try {
+    await parseZebraRelease(release);
+    saveZebraStore(store);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+app.delete('/api/zebra/releases/:build', (req, res) => {
+  const store = loadZebraStore();
+  const before = store.releases.length;
+  store.releases = store.releases.filter((r) => r.build !== req.params.build);
+  if (store.releases.length === before) return res.status(404).json({ error: 'Release not found' });
+  saveZebraStore(store);
+  res.json({ ok: true });
+});
+
+// ─── Latest from Zebra (read-only lookup of zebra.com's public download feed) ──
+
+const zebraShortId = (build) => (zebra.parseBuildId(build) || {}).id || null;
+
+async function fetchZebraFeed(slug) {
+  const pagePath = `/content/zebra1${ZEBRA_SUPPORT_PATH}/${slug}`;
+  const url = `https://www.zebra.com/content/servlet/supportdownload/downloadsearch?pagePath=${encodeURIComponent(pagePath)}`;
+  const res = await fetch(url, {
+    headers: { ...ZEBRA_HTTP_HEADERS, Referer: `https://www.zebra.com${ZEBRA_SUPPORT_PATH}/${slug}.html` },
+    signal: AbortSignal.timeout(45000),
+  });
+  if (!res.ok) throw new Error(`zebra.com returned ${res.status}`);
+  const releases = zebra.parseDownloadFeed(await res.json());
+  if (!releases.length) throw new Error('zebra.com returned no LifeGuard releases');
+  return releases;
+}
+
+let zebraCatalog = null; // { checkedAt, releases: [{ build, releaseDate, releaseNotesUrl, models }], errors }
+
+function loadZebraCatalog() {
+  if (zebraCatalog) return zebraCatalog;
+  try { zebraCatalog = JSON.parse(fs.readFileSync(ZEBRA_CATALOG_PATH, 'utf8')); }
+  catch { zebraCatalog = { checkedAt: null, releases: [], errors: [] }; }
+  return zebraCatalog;
+}
+
+// Releases Zebra has published for the fleet's models. Cached on disk so the last good
+// answer still shows when zebra.com is unreachable.
+async function getZebraCatalog(force, fleet) {
+  const current = loadZebraCatalog();
+  const fresh = current.checkedAt && Date.now() - Date.parse(current.checkedAt) < ZEBRA_CATALOG_TTL_MS;
+  if (!force && fresh) return current;
+
+  // Only releases on the fleet's own track (GMS vs non-GMS), e.g. "UG" -> G.
+  const sample = zebra.parseBuildId(fleet.target);
+  const wantTrack = sample ? sample.track[1] : 'G';
+  const models = [...new Set(fleet.devices.map((d) => d.model))].filter((m) => ZEBRA_MODEL_PAGES[m]);
+  const byBuild = new Map();
+  const errors = [];
+  const add = (r, model) => {
+    if (!byBuild.has(r.build)) byBuild.set(r.build, { build: r.build, releaseDate: r.releaseDate, releaseNotesUrl: r.releaseNotesUrl, models: [] });
+    const entry = byBuild.get(r.build);
+    if (!entry.models.includes(model)) entry.models.push(model);
+    if (!entry.releaseNotesUrl && r.releaseNotesUrl) entry.releaseNotesUrl = r.releaseNotesUrl;
+  };
+  await Promise.all(models.map(async (model) => {
+    const { feedModel, slug } = ZEBRA_MODEL_PAGES[model];
+    try {
+      for (const r of await fetchZebraFeed(slug)) {
+        if (zebra.parseBuildId(r.build).track[1] === wantTrack && r.models.includes(feedModel)) add(r, model);
+      }
+    } catch (err) {
+      console.error(`[zebra] latest-release lookup for ${model}:`, err.message);
+      errors.push({ model, message: err.message });
+      // Keep what we last knew for this model.
+      for (const old of current.releases) if (old.models.includes(model)) add(old, model);
+    }
+  }));
+  const allFailed = models.length > 0 && errors.length === models.length;
+  zebraCatalog = {
+    checkedAt: allFailed ? current.checkedAt : new Date().toISOString(),
+    lastAttemptAt: new Date().toISOString(),
+    releases: [...byBuild.values()].sort((a, b) => zebra.compareBuilds(b.build, a.build)),
+    errors,
+  };
+  try {
+    fs.mkdirSync(path.dirname(ZEBRA_CATALOG_PATH), { recursive: true });
+    fs.writeFileSync(ZEBRA_CATALOG_PATH, JSON.stringify(zebraCatalog, null, 2));
+  } catch (err) { console.error('[zebra] could not save catalog:', err.message); }
+  if (!allFailed) await syncZebraCatalogReleases(zebraCatalog, fleet);
+  return zebraCatalog;
+}
+
+// Lists every Zebra release from the oldest fleet build onward and reads its notes,
+// so each version's fixes and known issues are available without adding it by hand.
+async function syncZebraCatalogReleases(catalog, fleet) {
+  const store = loadZebraStore();
+  // Start from the oldest fleet build on the targets' Android version. A straggler on an
+  // older Android version would otherwise drag in every release for that version too.
+  const androids = Object.values(fleet.targets).map((b) => zebra.parseBuildId(b).android);
+  const android = androids.length ? Math.min(...androids) : null;
+  let oldest = null;
+  for (const d of fleet.devices) {
+    const id = zebra.parseBuildId(d.build);
+    if (id && id.android === android && (!oldest || zebra.compareBuilds(d.build, oldest) < 0)) oldest = d.build;
+  }
+  const tooOld = (build) => !oldest || zebra.compareBuilds(build, oldest) < 0;
+  const before = store.releases.length;
+  store.releases = store.releases.filter((r) => !(r.source === 'zebra.com' && tooOld(r.build)));
+  let changed = store.releases.length !== before;
+  for (const c of catalog.releases) {
+    if (tooOld(c.build)) continue;
+    let r = store.releases.find((x) => zebraShortId(x.build) === c.build);
+    if (!r) {
+      const fromUrl = /HE_FULL_UPDATE_(.+?)\.pdf$/i.exec(c.releaseNotesUrl || '');
+      const build = (fromUrl && normalizeZebraBuild(fromUrl[1])) || normalizeZebraBuild(c.build);
+      if (!build) continue;
+      r = { build, releaseNotesUrl: null, addedAt: new Date().toISOString(), parsed: null };
+      store.releases.push(r);
+      changed = true;
+    }
+    if (r.source !== 'zebra.com') { r.source = 'zebra.com'; changed = true; }
+    if (c.releaseDate && r.releaseDate !== c.releaseDate) { r.releaseDate = c.releaseDate; changed = true; }
+    if (!r.releaseNotesUrl && c.releaseNotesUrl && isZebraNotesUrl(c.releaseNotesUrl)) { r.releaseNotesUrl = c.releaseNotesUrl; changed = true; }
+  }
+  const pending = store.releases.filter((r) => !r.parsed);
+  const worker = async () => {
+    for (let r = pending.shift(); r; r = pending.shift()) {
+      try { await parseZebraRelease(r); changed = true; }
+      catch (err) { console.error(`[zebra] notes for ${r.build}:`, err.message); }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  if (changed) saveZebraStore(store);
+}
+
+app.get('/api/zebra/latest', async (req, res) => {
+  try {
+    const fleet = await getZebraFleet();
+    const catalog = await getZebraCatalog(req.query.refresh === '1', fleet);
+    const models = [...new Set(fleet.devices.map((d) => d.model))].sort().map((model) => {
+      const page = ZEBRA_MODEL_PAGES[model];
+      const target = fleet.targets[model] || null;
+      const published = catalog.releases.filter((r) => r.models.includes(model));
+      const pick = (r) => ({ build: r.build, releaseDate: r.releaseDate, releaseNotesUrl: r.releaseNotesUrl });
+      return {
+        model,
+        devices: fleet.devices.filter((d) => d.model === model).length,
+        target,
+        supported: !!page,
+        pageUrl: page ? `https://www.zebra.com${ZEBRA_SUPPORT_PATH}/${page.slug}.html` : null,
+        latest: published.length ? pick(published[0]) : null,
+        newer: target ? published.filter((r) => zebra.compareBuilds(r.build, target) > 0).map(pick) : [],
+      };
+    });
+    res.json({ checkedAt: catalog.checkedAt, lastAttemptAt: catalog.lastAttemptAt || null, errors: catalog.errors || [], models });
+  } catch (err) {
+    console.error('[/api/zebra/latest]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Everything that changed between two builds, in either order.
+app.get('/api/zebra/compare', (req, res) => {
+  const a = zebraShortId(req.query.from);
+  const b = zebraShortId(req.query.to);
+  if (!a || !b) return res.status(400).json({ error: 'Pick two builds to compare' });
+  const [from, to] = zebra.compareBuilds(a, b) <= 0 ? [a, b] : [b, a];
+  const store = loadZebraStore();
+  const newestFirst = store.releases.slice().sort((x, y) => zebra.compareBuilds(y.build, x.build));
+  const sections = zebra.collectSections(newestFirst.filter((r) => r.parsed).map((r) => r.parsed));
+  const updates = zebra.sectionsBetween(sections, from, to);
+  const inRange = (build) => zebra.compareBuilds(build, from) > 0 && zebra.compareBuilds(build, to) <= 0;
+  const have = new Set(updates.map((s) => s.build));
+  const side = (id) => {
+    const r = store.releases.find((x) => zebraShortId(x.build) === id);
+    return {
+      build: id,
+      listed: !!r,
+      releaseDate: (r && r.releaseDate) || null,
+      releaseNotesUrl: (r && r.releaseNotesUrl) || null,
+      securityBulletin: (r && r.parsed && r.parsed.securityBulletin) || null,
+      knownConstraints: r && r.parsed && Array.isArray(r.parsed.knownConstraints) ? r.parsed.knownConstraints : null,
+    };
+  };
+  const fromSide = side(from);
+  const toSide = side(to);
+  res.json({
+    from: fromSide,
+    to: toSide,
+    same: from === to,
+    updates,
+    matches: zebra.matchKnownIssues(updates, store.knownIssues),
+    constraintsDiff: fromSide.knownConstraints && toSide.knownConstraints
+      ? zebra.diffConstraints(fromSide.knownConstraints, toSide.knownConstraints) : null,
+    // Builds Zebra published in this range whose changes we could not read.
+    missing: [...new Set([
+      ...loadZebraCatalog().releases.map((r) => r.build),
+      ...store.releases.map((r) => zebraShortId(r.build)),
+    ])].filter((id) => id && inRange(id) && !have.has(id)),
+  });
+});
+
 
 app.listen(PORT, () => {
   console.log(`SOTI Dashboard running at http://localhost:${PORT}`);

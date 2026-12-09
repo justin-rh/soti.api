@@ -14,22 +14,37 @@
   // Header DOM refs (shared)
   let elLastUpdated, elCountdown, elRefreshBtn, elRefreshIndicator, elHeaderSubtitle;
 
+  // The line under the site name. The site name is the same on every tab, so the
+  // MobiControl tabs lead with the system they belong to.
   const TAB_SUBTITLES = {
     connect:      'Printer Monitoring Dashboard',
-    mobicontrol:  'MDM Device Dashboard',
-    advsettings:  'Group Advanced Settings',
-    mcapps:       'Enterprise App Catalog',
-    profiles:     'Profile Detail',
-    apppolicies:  'App Policy Detail',
+    mobicontrol:  'MobiControl - Devices',
+    advsettings:  'MobiControl - Group Advanced Settings',
+    mcapps:       'MobiControl - App Management - By App',
+    profiles:     'MobiControl - Profiles',
+    apppolicies:  'MobiControl - App Management - By Policy',
     ping:         'RFID Reader Status',
     portals:      'Portal Availability Monitor',
+    reporting:    'MobiControl - Reports',
+    zebraupdates: 'MobiControl - Zebra OS / LifeGuard Updates',
   };
+
+  // Shown next to "Next refresh" on tabs that only reload on demand.
+  const NO_AUTO_REFRESH = 'Off';
 
   // ─── Tab switching ───────────────────────────────────────────────────────────
 
-  const MOBICONTROL_GROUP_TABS = ['mobicontrol', 'advsettings', 'mcapps', 'profiles', 'apppolicies'];
+  const MOBICONTROL_GROUP_TABS = ['mobicontrol', 'advsettings', 'mcapps', 'profiles', 'apppolicies', 'reporting', 'zebraupdates'];
+
+  // "App Management" is one nav entry over two views (By App = mcapps, By Policy =
+  // apppolicies). Both keep their own tab ids so views, saved views and header
+  // state work unchanged; the nav entry just reopens whichever was used last.
+  const APPMGMT_VIEWS = ['mcapps', 'apppolicies'];
+  let lastAppMgmtView = 'mcapps';
 
   function switchTab(name) {
+    if (name === 'appmgmt') name = lastAppMgmtView;
+    if (APPMGMT_VIEWS.includes(name)) lastAppMgmtView = name;
     activeTab = name;
 
     document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
@@ -39,7 +54,8 @@
     });
 
     document.querySelectorAll('.tab-dropdown-item').forEach((item) => {
-      item.classList.toggle('tab-dropdown-item--active', item.dataset.tab === name);
+      const isActive = item.dataset.tab === name || (item.dataset.tab === 'appmgmt' && APPMGMT_VIEWS.includes(name));
+      item.classList.toggle('tab-dropdown-item--active', isActive);
     });
     const groupBtn = document.getElementById('mobicontrol-group-btn');
     if (groupBtn) groupBtn.classList.toggle('tab-btn--active', MOBICONTROL_GROUP_TABS.includes(name));
@@ -51,6 +67,8 @@
     if (name === 'mcapps') loadMcAppsIfNeeded();
     if (name === 'profiles' && !profilesTab.loaded) fetchProfilesList();
     if (name === 'apppolicies' && !appPoliciesTab.loaded) fetchAppPoliciesList();
+    if (name === 'reporting') loadReportIfNeeded();
+    if (name === 'zebraupdates' && !zebraTab.loaded) loadZebraUpdates();
 
     if (elHeaderSubtitle) elHeaderSubtitle.textContent = TAB_SUBTITLES[name] || '';
 
@@ -66,17 +84,23 @@
       elCountdown.textContent   = portalsTab.autoEnabled && secsLeft != null ? fmtPingCd(secsLeft) : '—';
       elLastUpdated.textContent = portalsTab.lastRunText || '—';
     } else if (name === 'advsettings') {
-      elCountdown.textContent   = 'No auto-refresh';
+      elCountdown.textContent   = NO_AUTO_REFRESH;
       elLastUpdated.textContent = mcAdvLastUpdatedText || 'Not loaded yet';
     } else if (name === 'mcapps') {
-      elCountdown.textContent   = 'No auto-refresh';
+      elCountdown.textContent   = NO_AUTO_REFRESH;
       elLastUpdated.textContent = mcAppsLastUpdatedText || 'Not loaded yet';
     } else if (name === 'profiles') {
-      elCountdown.textContent   = 'No auto-refresh';
+      elCountdown.textContent   = NO_AUTO_REFRESH;
       elLastUpdated.textContent = profilesTab.lastUpdatedText || 'Not loaded yet';
     } else if (name === 'apppolicies') {
-      elCountdown.textContent   = 'No auto-refresh';
+      elCountdown.textContent   = NO_AUTO_REFRESH;
       elLastUpdated.textContent = appPoliciesTab.lastUpdatedText || 'Not loaded yet';
+    } else if (name === 'reporting') {
+      elCountdown.textContent   = NO_AUTO_REFRESH;
+      elLastUpdated.textContent = activeState().lastUpdatedText || 'Not loaded yet';
+    } else if (name === 'zebraupdates') {
+      elCountdown.textContent   = NO_AUTO_REFRESH;
+      elLastUpdated.textContent = zebraTab.lastUpdatedText || 'Not loaded yet';
     } else {
       const st = name === 'connect' ? connect : mc;
       elCountdown.textContent   = st.countdownValue + 's';
@@ -129,6 +153,72 @@
     return '<span class="badge badge--offline"><span class="badge-dot"></span>Offline</span>';
   }
 
+  // ─── Shared display helpers for the MobiControl tabs ─────────────────────────
+  // One place each for dates, platform names and status pills, so every tab
+  // shows the same thing the same way.
+
+  const DATE_FMT = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+  // Accepts a Date, an ISO timestamp or a plain YYYY-MM-DD date. A plain date is a
+  // calendar day, so it is built in local time (parsing it as UTC can shift it a day).
+  function parseWhen(value) {
+    if (value instanceof Date) return isNaN(value) ? null : value;
+    if (!value) return null;
+    const m = DATE_ONLY_RE.exec(String(value));
+    const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(value);
+    return isNaN(d) ? null : d;
+  }
+
+  // "5 min ago" for anything in the last 24 hours, otherwise "Nov 18, 2026".
+  function fmtWhen(value) {
+    const d = parseWhen(value);
+    if (!d) return '';
+    if (DATE_ONLY_RE.test(String(value))) return DATE_FMT.format(d);
+    const diff = Math.floor((Date.now() - d.getTime()) / 1000);
+    if (diff >= 0 && diff < 86400) {
+      if (diff < 60)   return diff + 's ago';
+      if (diff < 3600) return Math.floor(diff / 60) + ' min ago';
+      const hrs = Math.floor(diff / 3600);
+      return hrs + ' hr' + (hrs !== 1 ? 's' : '') + ' ago';
+    }
+    return DATE_FMT.format(d);
+  }
+
+  // Table-cell version of fmtWhen: the exact timestamp shows on hover.
+  function whenHtml(value) {
+    const d = parseWhen(value);
+    if (!d) return '<span class="cell-na">—</span>';
+    const full = DATE_ONLY_RE.test(String(value)) ? DATE_FMT.format(d) : d.toLocaleString();
+    return `<span title="${esc(full)}">${esc(fmtWhen(value))}</span>`;
+  }
+
+  // MobiControl's API names ("AndroidPlus", "AppleIOS", "InternalApplication") → plain words.
+  const PLATFORM_LABELS = {
+    androidplus: 'Android', android: 'Android', androidenterprise: 'Android', androidwork: 'Android',
+    apple: 'Apple', appleios: 'iOS', ios: 'iOS',
+    applemac: 'macOS', applemacuser: 'macOS', applemacdevice: 'macOS', macos: 'macOS',
+    windows: 'Windows', windowsmodern: 'Windows', linux: 'Linux',
+    internalapplication: 'Enterprise', enterprise: 'Enterprise',
+  };
+
+  function platformLabel(raw) {
+    if (!raw) return '';
+    return PLATFORM_LABELS[String(raw).toLowerCase().replace(/[^a-z]/g, '')] || String(raw);
+  }
+
+  function buildPlatformBadge(platform) {
+    if (!platform) return '<span class="cell-na">—</span>';
+    return `<span class="badge badge--neutral">${esc(platformLabel(platform))}</span>`;
+  }
+
+  // Assigned / Disabled / Draft pill used by the Profiles and App Policy lists.
+  function buildAssignmentPill(status) {
+    if (!status) return '<span class="cell-na">—</span>';
+    const cls = status === 'Assigned' ? 'badge--online' : status === 'Draft' ? 'badge--warn' : 'badge--neutral';
+    return `<span class="badge ${cls}">${esc(status)}</span>`;
+  }
+
   function buildBatteryCell(battery) {
     if (battery === null || battery === undefined) return '<span class="battery-na">—</span>';
     const pct = parseFloat(battery);
@@ -136,6 +226,173 @@
     if (pct < 20) cls = 'battery-low';
     else if (pct < 50) cls = 'battery-mid';
     return `<span class="${cls}">${Math.round(pct)}%</span>`;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //   View & Column Management (shared across tabs)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  // ── CSV export (shared by every tab) ───────────────────────────────────────
+
+  // One CSV cell. Numbers are written as they are, so 0 stays 0. Text that Excel
+  // would run as a formula (it starts with = + - or @) gets a leading apostrophe,
+  // and text holding a comma, quote or line break is quoted.
+  function csvCell(value) {
+    if (value === null || value === undefined) return '';
+    let s = String(value);
+    if (typeof value !== 'number' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+
+  function downloadCsvData(filename, headers, rows) {
+    const lines = [headers, ...rows].map((row) => row.map(csvCell).join(','));
+    // The leading marker tells Excel the file is UTF-8, so characters like "–" survive.
+    const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // Dates in exports are local time as "2026-12-08 14:05" (date-only values stay
+  // "2026-12-08"), which Excel reads as a real date and sorts correctly.
+  function csvDateTime(value) {
+    const d = parseWhen(value);
+    if (!d) return '';
+    const two = (n) => String(n).padStart(2, '0');
+    const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+    return DATE_ONLY_RE.test(String(value)) ? day : `${day} ${two(d.getHours())}:${two(d.getMinutes())}`;
+  }
+
+  // The label of a filter dropdown's current choice, or '' when it is on "All".
+  function filterLabel(selectEl) {
+    return selectEl && selectEl.value ? selectEl.options[selectEl.selectedIndex].text.trim() : '';
+  }
+
+  // Export file names say what is in the file: <base>-<filters>-<date>.csv, e.g.
+  // mobicontrol-devices-Android-Offline-2026-12-08.csv. No filter reads "all". A
+  // search adds "filtered"; the search text itself stays out of the name.
+  function exportFileName(base, filters, searched) {
+    const slug = (p) => String(p).trim().replace(/\s*-\s*/g, '-').replace(/[^A-Za-z0-9.-]+/g, '_').replace(/^_+|_+$/g, '');
+    const parts = (filters || []).map((p) => (p ? slug(p) : '')).filter(Boolean);
+    if (!parts.length) parts.push('all');
+    if (searched) parts.push('filtered');
+    // Local calendar date: toISOString() is UTC and rolls to tomorrow in the evening.
+    parts.push(csvDateTime(new Date()).slice(0, 10));
+    return `${slug(base)}-${parts.join('-')}.csv`;
+  }
+
+  // Generic view management
+  const viewStates = {
+    connect: { hidden: new Set(), views: [], activeId: null },
+    mobicontrol: { hidden: new Set(), views: [], activeId: null },
+    portals: { hidden: new Set(), views: [], activeId: null },
+    profiles: { hidden: new Set(), views: [], activeId: null },
+    apppolicies: { hidden: new Set(), views: [], activeId: null },
+  };
+
+  async function loadViews(scope) {
+    try {
+      const res = await fetch(`/api/views/${scope}`);
+      const data = await res.json();
+      viewStates[scope].views = data.views || [];
+    } catch (_) {
+      viewStates[scope].views = [];
+    }
+  }
+
+  function renderColumnsDropdown(scope, allColumns, hiddenColsSet) {
+    const list = document.getElementById(`${scope}-columns-list`);
+    if (!list) return;
+    list.innerHTML = allColumns.map((col) => {
+      const isHidden = hiddenColsSet.has(col.key);
+      return `
+        <label class="tab-dropdown-item" style="display:flex;align-items:center;gap:8px;padding:4px 8px;">
+          <input type="checkbox" class="col-toggle" data-col="${col.key}" ${!isHidden ? 'checked' : ''} style="cursor:pointer;" />
+          <span style="cursor:pointer;flex:1;">${col.label}</span>
+        </label>
+      `;
+    }).join('');
+    list.querySelectorAll('.col-toggle').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        if (cb.checked) hiddenColsSet.delete(cb.dataset.col);
+        else hiddenColsSet.add(cb.dataset.col);
+        // A column toggled by hand is no longer auto-hidden or auto-shown.
+        if (scope === 'mobicontrol') { mcAuto.touched.add(cb.dataset.col); mcAuto.hidden.delete(cb.dataset.col); }
+        // Trigger re-render based on scope
+        if (scope === 'connect') renderConnectTable();
+        else if (scope === 'mobicontrol') renderMcTable();
+        else if (scope === 'portals') renderPortalsTable();
+        else if (scope === 'apppolicies') renderAppPoliciesList();
+        else if (scope === 'profiles') renderProfilesList();
+      });
+    });
+  }
+
+  function toggleColumnDropdown(scope) {
+    const btn = document.getElementById(`${scope}-columns-btn`);
+    const dropdown = document.getElementById(`${scope}-columns-dropdown`);
+    if (!dropdown) return;
+    const isOpen = !dropdown.classList.contains('hidden');
+    if (isOpen) dropdown.classList.add('hidden');
+    else dropdown.classList.remove('hidden');
+    btn.setAttribute('aria-expanded', !isOpen);
+  }
+
+  function toggleViewsDropdown(scope) {
+    const btn = document.getElementById(`${scope}-views-btn`);
+    const dropdown = document.getElementById(`${scope}-views-dropdown`);
+    if (!dropdown) return;
+    const isOpen = !dropdown.classList.contains('hidden');
+    if (isOpen) dropdown.classList.add('hidden');
+    else dropdown.classList.remove('hidden');
+    btn.setAttribute('aria-expanded', !isOpen);
+  }
+
+  async function saveView(scope, renderFn, configFn) {
+    const name = window.prompt('Name this view:');
+    if (!name || !name.trim()) return;
+    try {
+      const res = await fetch(`/api/views/${scope}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim(), config: configFn() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to save');
+      await loadViews(scope);
+      renderFn(scope);
+    } catch (e) {
+      alert('Could not save view: ' + e.message);
+    }
+  }
+
+  // Apply column visibility by adding CSS rules
+  function applyColumnVisibility(scope, table, columns) {
+    const hidden = viewStates[scope].hidden;
+    const style = document.getElementById(`${scope}-col-visibility`);
+    if (style) style.remove();
+
+    const newStyle = document.createElement('style');
+    newStyle.id = `${scope}-col-visibility`;
+
+    const rules = columns
+      .map((col, idx) => {
+        if (!hidden.has(col.key)) return null;
+        // Hide both th and td for the column using original index
+        const thSelector = `#${table} thead th:nth-child(${idx + 1})`;
+        const tdSelector = `#${table} tbody td:nth-child(${idx + 1})`;
+        return `${thSelector}, ${tdSelector} { display: none; }`;
+      })
+      .filter(Boolean)
+      .join('\n');
+
+    if (rules) newStyle.textContent = rules;
+    document.head.appendChild(newStyle);
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -152,7 +409,7 @@
     el:             {},
   };
 
-  function initConnect() {
+  async function initConnect() {
     const e = connect.el;
     e.errorBanner     = document.getElementById('error-banner');
     e.errorMessage    = document.getElementById('error-message');
@@ -194,8 +451,190 @@
       });
     });
 
+    // Column and view management for Connect
+    const connectColumns = [
+      { key: 'name', label: 'Name' },
+      { key: 'model', label: 'Model' },
+      { key: 'group', label: 'Group' },
+      { key: 'ip', label: 'IP Address' },
+      { key: 'status', label: 'Status' },
+      { key: 'battery', label: 'Battery' },
+      { key: 'lastSeen', label: 'Last Contact' },
+      { key: 'firmware', label: 'Firmware' },
+      { key: 'description', label: 'Description' },
+      { key: 'alert', label: 'Alert' },
+      { key: 'rfid', label: 'RFID' },
+      { key: 'activity', label: 'Activity' },
+    ];
+    renderColumnsDropdown('connect', connectColumns, viewStates.connect.hidden);
+
+    const connectCsvBtn = document.getElementById('connect-csv-btn');
+    if (connectCsvBtn) {
+      connectCsvBtn.addEventListener('click', () => {
+        const headers = ['Name', 'Model', 'Group', 'IP', 'Status', 'Battery', 'Last Seen', 'Firmware', 'Description', 'Alert', 'RFID', 'Activity'];
+        const rows = connect.devices.map((d) => [
+          d.name || '',
+          d.model || '',
+          d.group || '',
+          d.ip || '',
+          d.connectionStatus === 1 ? 'Online' : 'Offline',
+          d.battery !== null ? `${d.battery}%` : '',
+          d.lastSeen || '',
+          d.firmware || '',
+          d.description || '',
+          d.hasAlert ? (d.alert?.id || 'Alert') : '',
+          d.voidCount !== null ? `${d.voidCount} void` : '',
+          d.printActivity?.state || '',
+        ]);
+        downloadCsvData('soti-printers.csv', headers, rows);
+      });
+    }
+
+    const connectSaveViewBtn = document.getElementById('connect-save-view-btn');
+    if (connectSaveViewBtn) {
+      connectSaveViewBtn.addEventListener('click', () => {
+        saveView('connect', renderConnectViewsMenu, () => ({
+          search: connect.el.filterSearch.value,
+          status: connect.el.filterStatus.value,
+          group: connect.el.filterGroup.value,
+          sortKey: connect.sort.key,
+          sortDir: connect.sort.dir,
+          hiddenCols: [...viewStates.connect.hidden],
+        }));
+      });
+    }
+
+    await loadViews('connect');
+    renderConnectViewsMenu();
+
     startConnectCountdown();
     refreshConnect();
+  }
+
+  function renderConnectViewsMenu() {
+    const list = document.getElementById('connect-views-list');
+    if (!list) return;
+
+    const activeView = viewStates.connect.views.find((v) => String(v.id) === viewStates.connect.activeId);
+    const btn = document.getElementById('connect-views-btn');
+    if (btn) {
+      btn.innerHTML = activeView
+        ? `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:4px;vertical-align:middle;"></span>View: ${esc(activeView.name)} <span class="tab-chevron">▾</span>`
+        : `Views <span class="tab-chevron">▾</span>`;
+    }
+
+    const defaultRow = `
+      <button type="button" class="tab-dropdown-item ${viewStates.connect.activeId === null ? 'tab-dropdown-item--active' : ''}" data-connect-view-default>
+        <span class="tab-dropdown-item-dot"></span>Default (all columns)
+      </button>`;
+
+    if (!viewStates.connect.views.length) {
+      list.innerHTML = defaultRow + '<div class="tab-dropdown-empty">No saved views yet</div>';
+    } else {
+      list.innerHTML = defaultRow + viewStates.connect.views.map((v) => `
+        <div class="tab-dropdown-view-row">
+          <button type="button" class="tab-dropdown-item ${viewStates.connect.activeId === String(v.id) ? 'tab-dropdown-item--active' : ''}" data-connect-view-id="${v.id}">
+            <span class="tab-dropdown-item-dot"></span>${esc(v.name)}
+          </button>
+          <button type="button" class="tab-dropdown-view-delete" data-connect-view-delete="${v.id}" title="Delete view">✕</button>
+        </div>
+      `).join('');
+    }
+
+    const defaultBtn = list.querySelector('[data-connect-view-default]');
+    if (defaultBtn) {
+      defaultBtn.addEventListener('click', () => {
+        connect.el.filterSearch.value = '';
+        connect.el.filterStatus.value = '';
+        connect.el.filterGroup.value = '';
+        viewStates.connect.hidden.clear();
+        connect.sort = { key: null, dir: 'asc' };
+        viewStates.connect.activeId = null;
+        renderColumnsDropdown('connect', [
+          { key: 'name', label: 'Name' },
+          { key: 'model', label: 'Model' },
+          { key: 'group', label: 'Group' },
+          { key: 'ip', label: 'IP Address' },
+          { key: 'status', label: 'Status' },
+          { key: 'battery', label: 'Battery' },
+          { key: 'lastSeen', label: 'Last Contact' },
+          { key: 'firmware', label: 'Firmware' },
+          { key: 'description', label: 'Description' },
+          { key: 'alert', label: 'Alert' },
+          { key: 'rfid', label: 'RFID' },
+          { key: 'activity', label: 'Activity' },
+        ], viewStates.connect.hidden);
+        renderConnectViewsMenu();
+        renderConnectTable();
+        document.getElementById('connect-views-dropdown').classList.add('hidden');
+      });
+    }
+
+    list.querySelectorAll('[data-connect-view-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const view = viewStates.connect.views.find((v) => String(v.id) === btn.dataset.connectViewId);
+        if (!view) return;
+        connect.el.filterSearch.value = view.config.search || '';
+        connect.el.filterStatus.value = view.config.status || '';
+        connect.el.filterGroup.value = view.config.group || '';
+        viewStates.connect.hidden = new Set(view.config.hiddenCols || []);
+        connect.sort = { key: view.config.sortKey || null, dir: view.config.sortDir || 'asc' };
+        viewStates.connect.activeId = String(view.id);
+        renderColumnsDropdown('connect', [
+          { key: 'name', label: 'Name' },
+          { key: 'model', label: 'Model' },
+          { key: 'group', label: 'Group' },
+          { key: 'ip', label: 'IP Address' },
+          { key: 'status', label: 'Status' },
+          { key: 'battery', label: 'Battery' },
+          { key: 'lastSeen', label: 'Last Contact' },
+          { key: 'firmware', label: 'Firmware' },
+          { key: 'description', label: 'Description' },
+          { key: 'alert', label: 'Alert' },
+          { key: 'rfid', label: 'RFID' },
+          { key: 'activity', label: 'Activity' },
+        ], viewStates.connect.hidden);
+        updateConnectSortHeaders();
+        renderConnectViewsMenu();
+        renderConnectTable();
+        document.getElementById('connect-views-dropdown').classList.add('hidden');
+      });
+    });
+
+    list.querySelectorAll('[data-connect-view-delete]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.connectViewDelete;
+        if (viewStates.connect.activeId === String(id)) viewStates.connect.activeId = null;
+        try {
+          await fetch(`/api/views/connect/${id}`, { method: 'DELETE' });
+          await loadViews('connect');
+          renderConnectViewsMenu();
+        } catch (_) {}
+      });
+    });
+
+    // Add Save View button at the bottom
+    const divider = document.createElement('div');
+    divider.className = 'tab-dropdown-divider';
+    list.appendChild(divider);
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'tab-dropdown-item';
+    saveBtn.textContent = '💾 Save Current View';
+    saveBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      saveView('connect', renderConnectViewsMenu, () => ({
+        search: connect.el.filterSearch.value,
+        status: connect.el.filterStatus.value,
+        group: connect.el.filterGroup.value,
+        sortKey: connect.sort.key,
+        sortDir: connect.sort.dir,
+        hiddenCols: [...viewStates.connect.hidden],
+      }));
+    });
+    list.appendChild(saveBtn);
   }
 
   function startConnectCountdown() {
@@ -326,6 +765,23 @@
     sorted.forEach((d) => frag.appendChild(buildConnectRow(d)));
     connect.el.tableBody.innerHTML = '';
     connect.el.tableBody.appendChild(frag);
+
+    // Apply column visibility
+    const connectColumns = [
+      { key: 'name', label: 'Name' },
+      { key: 'model', label: 'Model' },
+      { key: 'group', label: 'Group' },
+      { key: 'ip', label: 'IP Address' },
+      { key: 'status', label: 'Status' },
+      { key: 'battery', label: 'Battery' },
+      { key: 'lastSeen', label: 'Last Contact' },
+      { key: 'firmware', label: 'Firmware' },
+      { key: 'description', label: 'Description' },
+      { key: 'alert', label: 'Alert' },
+      { key: 'rfid', label: 'RFID' },
+      { key: 'activity', label: 'Activity' },
+    ];
+    applyColumnVisibility('connect', 'printer-table', connectColumns);
   }
 
   function simplePrintBaseUrl() {
@@ -473,8 +929,309 @@
     el:             {},
     expandedId:     null,
     detailCache:    {}, // { [deviceId]: { status: 'loading'|'loaded'|'error', data, error } }
-    compareIds:     [], // up to 2 device ids selected for comparison
+    notesCache:     {}, // { [deviceId]: { status: 'loading'|'loaded'|'error', notes, error } }
+    tagsCache:      {}, // { [deviceId]: { status: 'loading'|'loaded'|'error', tags, error } }
+    tagCatalog:     [], // [{ key, label, color }] — fixed list from /api/mc/tags
+    compareIds:     [], // device ids ticked for comparison; the first is the reference
   };
+
+  // Device table columns, in table order. The compare checkbox is always shown,
+  // so it is left out of the Columns menu (MC_TOGGLE_COLUMNS).
+  const MC_COLUMNS = [
+    { key: 'compare', label: 'Compare' },
+    { key: 'name', label: 'Name' },
+    { key: 'tags', label: 'Tags' },
+    { key: 'platform', label: 'Platform' },
+    { key: 'model', label: 'Model' },
+    { key: 'group', label: 'Group' },
+    { key: 'status', label: 'Status' },
+    { key: 'osVersion', label: 'OS Version' },
+    { key: 'firmware', label: 'Firmware' },
+    { key: 'lastCheckIn', label: 'Last Check-in' },
+    { key: 'userName', label: 'User' },
+    { key: 'compliance', label: 'Compliance' },
+  ];
+  const MC_TOGGLE_COLUMNS = MC_COLUMNS.filter((c) => c.key !== 'compare');
+
+  // What each column writes to the CSV export, keyed like MC_TOGGLE_COLUMNS.
+  const MC_EXPORT_VALUES = {
+    name:        (d) => d.name || '',
+    tags:        (d) => (d.tags || []).map((t) => getTagDef(t).label).join('; '),
+    platform:    (d) => platformLabel(d.platform),
+    model:       (d) => d.model || '',
+    group:       (d) => d.group || '',
+    status:      (d) => d.status || '',
+    osVersion:   (d) => d.osVersion || '',
+    firmware:    (d) => d.firmware || '',
+    lastCheckIn: (d) => csvDateTime(d.lastCheckIn),
+    userName:    (d) => d.userName || '',
+    compliance:  (d) => d.compliance || '',
+  };
+
+  // Columns that tell you nothing right now are hidden automatically: blank for
+  // every device (Tags, User), the same everywhere (Compliance when the whole
+  // fleet is compliant), or nearly so (Platform when 90%+ is one platform). They
+  // come back on their own when that stops being true. `hidden` is what this
+  // logic hid; `touched` is what the user set by hand, which is never overridden.
+  const mcAuto = { hidden: new Set(), touched: new Set() };
+  const MC_PLATFORM_DOMINANT = 0.9;
+
+  function mcAutoHideColumns() {
+    const devs = mc.devices;
+    if (!devs.length) return;
+    const platformCounts = {};
+    devs.forEach((d) => { platformCounts[d.platform] = (platformCounts[d.platform] || 0) + 1; });
+    const uninformative = {
+      tags:       devs.every((d) => !(d.tags || []).length),
+      userName:   devs.every((d) => !d.userName),
+      compliance: devs.every((d) => d.compliance === 'Compliant'),
+      platform:   Math.max(...Object.values(platformCounts)) / devs.length >= MC_PLATFORM_DOMINANT,
+    };
+    const hidden = viewStates.mobicontrol.hidden;
+    let changed = false;
+    Object.keys(uninformative).forEach((key) => {
+      if (mcAuto.touched.has(key)) return;
+      if (uninformative[key] && !hidden.has(key)) {
+        hidden.add(key); mcAuto.hidden.add(key); changed = true;
+      } else if (!uninformative[key] && mcAuto.hidden.has(key)) {
+        hidden.delete(key); mcAuto.hidden.delete(key); changed = true;
+      }
+    });
+    if (changed) renderColumnsDropdown('mobicontrol', MC_TOGGLE_COLUMNS, hidden);
+  }
+
+  // ─── Platform switch (Devices tab) ───────────────────────────────────────────
+  // MobiControl reports iPads, iPhones and Macs all as "Apple", so the platform
+  // a device is shown under is worked out here (same model test as the server's
+  // device audit). Only platforms that have devices get a button.
+  const MC_PLATFORMS = [
+    { key: 'android', label: 'Android' },
+    { key: 'ios',     label: 'iOS' },
+    { key: 'macos',   label: 'macOS' },
+    { key: 'windows', label: 'Windows' },
+    { key: 'other',   label: 'Other' },
+  ];
+
+  function mcPlatformKey(d) {
+    const p = String(d.platform || '').toLowerCase();
+    if (p.includes('android')) return 'android';
+    if (p.includes('mac')) return 'macos';
+    if (p.includes('apple') || p.includes('ios')) return /\bmac/i.test(d.model || '') ? 'macos' : 'ios';
+    if (p.includes('windows')) return 'windows';
+    return 'other';
+  }
+
+  // Saved views made before the switch stored MobiControl's own name ("AndroidPlus").
+  function mcPlatformKeyFromSaved(value) {
+    if (!value) return '';
+    return MC_PLATFORMS.some((p) => p.key === value) ? value : mcPlatformKey({ platform: value });
+  }
+
+  function mcPlatformCounts() {
+    const counts = {};
+    mc.devices.forEach((d) => { const k = mcPlatformKey(d); counts[k] = (counts[k] || 0) + 1; });
+    return counts;
+  }
+
+  // The devices the summary cards describe: the whole fleet, or one platform.
+  function mcPlatformDevices() {
+    const key = mc.el.filterPlatform.value;
+    return key ? mc.devices.filter((d) => mcPlatformKey(d) === key) : mc.devices;
+  }
+
+  function populateMcPlatformSelect() {
+    const sel     = mc.el.filterPlatform;
+    const current = sel.value;
+    const counts  = mcPlatformCounts();
+    const first   = sel.options[0]; // "All Platforms"
+    sel.innerHTML = '';
+    sel.appendChild(first);
+    MC_PLATFORMS.filter((p) => counts[p.key]).forEach((p) => {
+      const opt = document.createElement('option');
+      opt.value = p.key; opt.textContent = p.label;
+      sel.appendChild(opt);
+    });
+    sel.value = counts[current] ? current : '';
+  }
+
+  function renderMcPlatformSwitch() {
+    const bar = document.getElementById('mc-platform-bar');
+    const total = mc.devices.length;
+    bar.classList.toggle('hidden', total === 0);
+    if (!total) return;
+
+    const counts  = mcPlatformCounts();
+    const active  = mc.el.filterPlatform.value;
+    const present = MC_PLATFORMS.filter((p) => counts[p.key]);
+
+    const chip = (key, label, count) => `
+      <button type="button" class="platform-chip platform-chip--${key || 'all'}${active === key ? ' is-active' : ''}"
+              data-platform="${key}" aria-pressed="${active === key}">
+        <span class="platform-dot"></span>${esc(label)}
+        <span class="platform-count">${count}</span>
+      </button>`;
+    document.getElementById('mc-platform-switch').innerHTML =
+      chip('', 'All', total) + present.map((p) => chip(p.key, p.label, counts[p.key])).join('');
+
+    // One coloured segment per platform, sized by its share of the fleet.
+    document.getElementById('mc-platform-meter').innerHTML = present.map((p) => {
+      const n   = counts[p.key];
+      const pct = (n / total) * 100;
+      const dim = active && active !== p.key ? ' is-dim' : '';
+      const tip = `${p.label}: ${n} device${n !== 1 ? 's' : ''} (${pct < 1 ? '<1' : Math.round(pct)}%)`;
+      return `<span class="platform-seg platform-chip--${p.key}${dim}" style="flex-grow:${n}" title="${esc(tip)}"></span>`;
+    }).join('');
+  }
+
+  // ─── Filters panel (Devices tab) ─────────────────────────────────────────────
+  // Status, Compliance, Group and Tag live in one panel of tick boxes. Several
+  // values can be ticked in a section (any of them matches); sections combine
+  // (all must match). The values come from the devices themselves.
+  const mcFilters = { status: new Set(), compliance: new Set(), group: new Set(), tag: new Set() };
+  // The panel is one list of filters; this is the one whose values are showing.
+  let mcFilterOpen = null;
+
+  const MC_COMPLIANCE_ORDER = ['Compliant', 'Non-Compliant', 'Unknown'];
+  const MC_FILTER_DEFS = [
+    { key: 'status', label: 'Status',
+      values: () => ['Online', 'Offline'],
+      has: (d, v) => d.status === v },
+    { key: 'compliance', label: 'Compliance',
+      values: () => {
+        const seen = [...new Set(mc.devices.map((d) => d.compliance).filter(Boolean))];
+        return [...MC_COMPLIANCE_ORDER.filter((v) => seen.includes(v)), ...seen.filter((v) => !MC_COMPLIANCE_ORDER.includes(v)).sort()];
+      },
+      has: (d, v) => d.compliance === v },
+    { key: 'group', label: 'Group', searchable: true,
+      values: () => [...new Set(mc.devices.map((d) => d.group).filter(Boolean))].sort(),
+      has: (d, v) => d.group === v },
+    { key: 'tag', label: 'Tag',
+      values: () => mc.tagCatalog.map((t) => t.key),
+      text: (v) => getTagDef(v).label,
+      has: (d, v) => (d.tags || []).includes(v) },
+  ];
+
+  function mcFilterText(def, value) { return def.text ? def.text(value) : value; }
+
+  function mcClearFilters() {
+    Object.values(mcFilters).forEach((set) => set.clear());
+  }
+
+  // Saved views: each filter is stored as a list. Views saved before the panel
+  // held a single value per filter, so a plain string is read as a list of one.
+  function mcFiltersToConfig() {
+    const cfg = {};
+    MC_FILTER_DEFS.forEach((def) => { cfg[def.key] = [...mcFilters[def.key]]; });
+    return cfg;
+  }
+
+  function mcFiltersFromConfig(cfg) {
+    MC_FILTER_DEFS.forEach((def) => {
+      const v = cfg ? cfg[def.key] : null;
+      mcFilters[def.key] = new Set(Array.isArray(v) ? v : v ? [v] : []);
+    });
+  }
+
+  // Selected values as plain words, for the CSV file name.
+  function mcFilterLabels() {
+    return MC_FILTER_DEFS.flatMap((def) => [...mcFilters[def.key]].map((v) => mcFilterText(def, v)));
+  }
+
+  // Built each time the panel opens, so the counts are current. The count beside
+  // a value is how many devices on the selected platform have it.
+  function renderMcFiltersPanel() {
+    const scope = mcPlatformDevices();
+    document.getElementById('mc-filters-dropdown').innerHTML = MC_FILTER_DEFS.map((def) => {
+      const values = [...new Set([...def.values(), ...mcFilters[def.key]])];
+      const rows = values.map((v) => `
+        <label class="tab-dropdown-checkbox-item filters-option" data-text="${esc(mcFilterText(def, v).toLowerCase())}">
+          <input type="checkbox" data-filter="${def.key}" value="${esc(v)}"${mcFilters[def.key].has(v) ? ' checked' : ''}>
+          <span class="filters-option-label">${esc(mcFilterText(def, v))}</span>
+          <span class="filters-option-count">${scope.filter((d) => def.has(d, v)).length}</span>
+        </label>`).join('');
+      const open = mcFilterOpen === def.key;
+      return `
+        <div class="filters-section${open ? ' is-open' : ''}" data-section="${def.key}">
+          <button type="button" class="filters-head" aria-expanded="${open}">
+            <span class="filters-head-label">${esc(def.label)}</span>
+            <span class="filters-head-value${mcFilters[def.key].size ? ' has-value' : ''}">${esc(mcFilterSummaryText(def))}</span>
+            <span class="tab-chevron">▾</span>
+          </button>
+          <div class="filters-body">
+            ${def.searchable ? `<input type="search" class="filter-input filters-narrow" placeholder="Type to narrow…" aria-label="Narrow ${esc(def.label)} list">` : ''}
+            <div class="filters-options">${rows || '<div class="tab-dropdown-empty">None available</div>'}</div>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  // What a collapsed row says about its filter: "Any", the one value, or a count.
+  function mcFilterSummaryText(def) {
+    const picked = [...mcFilters[def.key]];
+    if (!picked.length) return 'Any';
+    return picked.length === 1 ? mcFilterText(def, picked[0]) : `${picked.length} selected`;
+  }
+
+  // The count on the Filters button and the removable chips under the toolbar.
+  function renderMcFilterSummary() {
+    const total   = Object.values(mcFilters).reduce((n, set) => n + set.size, 0);
+    const countEl = document.getElementById('mc-filters-count');
+    countEl.textContent = total;
+    countEl.classList.toggle('hidden', total === 0);
+    document.getElementById('mc-filters-btn').classList.toggle('btn--filters-on', total > 0);
+
+    const chipsEl = document.getElementById('mc-active-filters');
+    chipsEl.classList.toggle('hidden', total === 0);
+    chipsEl.innerHTML = MC_FILTER_DEFS.flatMap((def) => [...mcFilters[def.key]].map((v) => `
+      <span class="filter-chip">
+        <span class="filter-chip-key">${esc(def.label)}</span>${esc(mcFilterText(def, v))}
+        <button type="button" class="filter-chip-remove" data-filter="${def.key}" data-value="${esc(v)}"
+                aria-label="Remove ${esc(def.label)} filter ${esc(mcFilterText(def, v))}">✕</button>
+      </span>`)).join('');
+  }
+
+  function initMcFilters() {
+    const panel = document.getElementById('mc-filters-dropdown');
+    document.getElementById('mc-filters-btn').addEventListener('click', renderMcFiltersPanel);
+    setupDropdown('mc-filters-btn', 'mc-filters-dropdown');
+
+    panel.addEventListener('change', (ev) => {
+      const cb = ev.target.closest('input[data-filter]');
+      if (!cb) return;
+      if (cb.checked) mcFilters[cb.dataset.filter].add(cb.value);
+      else mcFilters[cb.dataset.filter].delete(cb.value);
+      const def   = MC_FILTER_DEFS.find((d) => d.key === cb.dataset.filter);
+      const value = cb.closest('.filters-section').querySelector('.filters-head-value');
+      value.textContent = mcFilterSummaryText(def);
+      value.classList.toggle('has-value', mcFilters[def.key].size > 0);
+      renderMcTable();
+    });
+    // Clicking a filter's row shows its values and tucks the others away.
+    panel.addEventListener('click', (ev) => {
+      const head = ev.target.closest('.filters-head');
+      if (!head) return;
+      const key = head.closest('.filters-section').dataset.section;
+      mcFilterOpen = mcFilterOpen === key ? null : key;
+      panel.querySelectorAll('.filters-section').forEach((sec) => {
+        const open = sec.dataset.section === mcFilterOpen;
+        sec.classList.toggle('is-open', open);
+        sec.querySelector('.filters-head').setAttribute('aria-expanded', open);
+      });
+    });
+    panel.addEventListener('input', (ev) => {
+      if (!ev.target.classList.contains('filters-narrow')) return;
+      const term = ev.target.value.trim().toLowerCase();
+      ev.target.closest('.filters-section').querySelectorAll('.filters-option').forEach((row) => {
+        row.classList.toggle('hidden', !!term && !row.dataset.text.includes(term));
+      });
+    });
+    document.getElementById('mc-active-filters').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.filter-chip-remove');
+      if (!btn) return;
+      mcFilters[btn.dataset.filter].delete(btn.dataset.value);
+      renderMcTable();
+    });
+  }
 
   function initMobiControl() {
     const e = mc.el;
@@ -486,9 +1243,6 @@
     e.statNonCompliant  = document.getElementById('stat-mc-noncompliant');
     e.filterSearch      = document.getElementById('mc-filter-search');
     e.filterPlatform    = document.getElementById('mc-filter-platform');
-    e.filterStatus      = document.getElementById('mc-filter-status');
-    e.filterCompliance  = document.getElementById('mc-filter-compliance');
-    e.filterGroup       = document.getElementById('mc-filter-group');
     e.btnClear          = document.getElementById('mc-clear-filters');
     e.tableBody         = document.getElementById('mc-table-body');
     e.noResults         = document.getElementById('mc-no-results');
@@ -496,22 +1250,26 @@
     e.tableHeaders      = document.querySelectorAll('#mc-table th[data-sort-mc]');
     e.compareBtn        = document.getElementById('mc-compare-btn');
     e.compareBtn.addEventListener('click', () => {
-      if (mc.compareIds.length === 2) openDeviceCompareModal(mc.compareIds[0], mc.compareIds[1]);
+      if (mc.compareIds.length >= 2) openDeviceCompare(mc.compareIds);
     });
 
     e.filterSearch.addEventListener('input', renderMcTable);
     e.filterPlatform.addEventListener('change', renderMcTable);
-    e.filterStatus.addEventListener('change', renderMcTable);
-    e.filterCompliance.addEventListener('change', renderMcTable);
-    e.filterGroup.addEventListener('change', renderMcTable);
+    document.getElementById('mc-platform-switch').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-platform]');
+      if (!btn) return;
+      e.filterPlatform.value = btn.dataset.platform;
+      renderMcTable();
+    });
+    initMcFilters();
     e.btnClear.addEventListener('click', () => {
       e.filterSearch.value     = '';
       e.filterPlatform.value   = '';
-      e.filterStatus.value     = '';
-      e.filterCompliance.value = '';
-      e.filterGroup.value      = '';
+      mcClearFilters();
       renderMcTable();
     });
+
+    loadMcTagCatalog();
 
     e.tableHeaders.forEach((th) => {
       th.addEventListener('click', () => {
@@ -527,8 +1285,282 @@
       });
     });
 
+    // Column and view management for MobiControl
+    renderColumnsDropdown('mobicontrol', MC_TOGGLE_COLUMNS, viewStates.mobicontrol.hidden);
+
+    const mcCsvBtn = document.getElementById('mc-csv-btn');
+    if (mcCsvBtn) {
+      // Exports what is on screen: the filtered rows, in the sort shown, with the
+      // columns ticked in Columns. Serial and IP have no column to tick, so they
+      // are always added at the end.
+      mcCsvBtn.addEventListener('click', () => {
+        const hidden  = viewStates.mobicontrol.hidden;
+        const cols    = MC_TOGGLE_COLUMNS.filter((c) => !hidden.has(c.key));
+        const devices = sortMcDevices(filterMcDevices(mc.devices));
+        const headers = [...cols.map((c) => c.label), 'Serial', 'IP'];
+        const rows    = devices.map((d) => [...cols.map((c) => MC_EXPORT_VALUES[c.key](d)), d.serial || '', d.ip || '']);
+        const f = mc.el;
+        const filters = [filterLabel(f.filterPlatform), ...mcFilterLabels()];
+        downloadCsvData(exportFileName('mobicontrol-devices', filters, f.filterSearch.value.trim()), headers, rows);
+      });
+    }
+
+    const mcSaveViewBtn = document.getElementById('mc-save-view-btn');
+    if (mcSaveViewBtn) {
+      mcSaveViewBtn.addEventListener('click', () => {
+        saveView('mobicontrol', renderMcViewsMenu, () => ({
+          search: mc.el.filterSearch.value,
+          platform: mc.el.filterPlatform.value,
+          ...mcFiltersToConfig(),
+          sortKey: mc.sort.key,
+          sortDir: mc.sort.dir,
+          hiddenCols: [...viewStates.mobicontrol.hidden],
+        }));
+      });
+    }
+
+    (async () => {
+      await loadViews('mobicontrol');
+      renderMcViewsMenu();
+    })();
+
     startMcCountdown();
     refreshMc();
+  }
+
+  // ─── Device status tags (fixed catalog, applied/removed per device) ────────
+
+  function getTagDef(key) {
+    return mc.tagCatalog.find((t) => t.key === key) || { key, label: key, color: '#64748b' };
+  }
+
+  async function loadMcTagCatalog() {
+    try {
+      const res  = await fetch('/api/mc/tags');
+      const data = await res.json();
+      mc.tagCatalog = data.tags || [];
+    } catch (e) {
+      mc.tagCatalog = [];
+    }
+    // Tag chips show the catalog's labels, which have only just arrived.
+    renderMcFilterSummary();
+  }
+
+  function buildMcTagChipsReadonly(tags) {
+    if (!tags || !tags.length) return '<span class="cell-na">—</span>';
+    return `<div class="mc-status-tag-list">${tags.map((key) => {
+      const def = getTagDef(key);
+      return `<span class="mc-status-tag" style="background:${def.color}22;color:${def.color};border-color:${def.color}55">${esc(def.label)}</span>`;
+    }).join('')}</div>`;
+  }
+
+  async function fetchMcDeviceTags(deviceId) {
+    try {
+      const res  = await fetch(`/api/mc/devices/${encodeURIComponent(deviceId)}/tags`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      mc.tagsCache[deviceId] = { status: 'loaded', tags: data.tags || [] };
+    } catch (e) {
+      mc.tagsCache[deviceId] = { status: 'error', error: e.message };
+    }
+    if (mc.expandedId === deviceId) renderMcTable();
+    if (deviceDetailModal.deviceId === deviceId) renderDeviceDetailModalBody();
+  }
+
+  function setDeviceTagsLocally(deviceId, tagRows) {
+    const device = mc.devices.find((d) => d.id === deviceId);
+    if (device) device.tags = tagRows.map((t) => t.tag);
+  }
+
+  async function addMcDeviceTag(deviceId, deviceName, tag, selectEl) {
+    const taggedBy = getTechName();
+    if (!taggedBy) { selectEl.value = ''; return; }
+    selectEl.disabled = true;
+    try {
+      const res  = await fetch(`/api/mc/devices/${encodeURIComponent(deviceId)}/tags`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tag, taggedBy, deviceName }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      mc.tagsCache[deviceId] = { status: 'loaded', tags: data.tags || [] };
+      setDeviceTagsLocally(deviceId, data.tags || []);
+      renderMcTable();
+      if (deviceDetailModal.deviceId === deviceId) renderDeviceDetailModalBody();
+    } catch (e) {
+      alert('Could not add tag: ' + e.message);
+      selectEl.disabled = false;
+    }
+  }
+
+  async function removeMcDeviceTag(deviceId, deviceName, tag, btn) {
+    btn.disabled = true;
+    try {
+      const res  = await fetch(`/api/mc/devices/${encodeURIComponent(deviceId)}/tags/${encodeURIComponent(tag)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      mc.tagsCache[deviceId] = { status: 'loaded', tags: data.tags || [] };
+      setDeviceTagsLocally(deviceId, data.tags || []);
+      renderMcTable();
+      if (deviceDetailModal.deviceId === deviceId) renderDeviceDetailModalBody();
+    } catch (e) {
+      alert('Could not remove tag: ' + e.message);
+      btn.disabled = false;
+    }
+  }
+
+  function buildMcTagsSection(deviceId, deviceName) {
+    const entry = mc.tagsCache[deviceId] || { status: 'loading' };
+    let chipsHtml;
+    let currentKeys = [];
+    if (entry.status === 'loading') {
+      chipsHtml = '<span class="cell-na">Loading tags&hellip;</span>';
+    } else if (entry.status === 'error') {
+      chipsHtml = `<span class="cell-na">Failed to load tags: ${esc(entry.error)}</span>`;
+    } else {
+      currentKeys = entry.tags.map((t) => t.tag);
+      chipsHtml = entry.tags.length
+        ? `<div class="mc-status-tag-list">${entry.tags.map((t) => {
+            const def = getTagDef(t.tag);
+            return `<span class="mc-status-tag" style="background:${def.color}22;color:${def.color};border-color:${def.color}55">${esc(def.label)}<button type="button" class="mc-status-tag-remove" data-remove-tag="${esc(t.tag)}" aria-label="Remove ${esc(def.label)} tag">✕</button></span>`;
+          }).join('')}</div>`
+        : '<span class="cell-na">No tags on this device.</span>';
+    }
+
+    const available = mc.tagCatalog.filter((t) => !currentKeys.includes(t.key));
+    const addControl = entry.status === 'loaded'
+      ? `<select class="device-tag-add-select" ${!available.length ? 'disabled' : ''}>
+           <option value="">${available.length ? '+ Add tag…' : 'All tags applied'}</option>
+           ${available.map((t) => `<option value="${esc(t.key)}">${esc(t.label)}</option>`).join('')}
+         </select>`
+      : '';
+
+    return `
+      <h4>Tags</h4>
+      <div class="device-tags-section">
+        ${chipsHtml}
+        ${addControl}
+      </div>`;
+  }
+
+  function wireMcTagsControls(container, deviceId, deviceName) {
+    const select = container.querySelector('.device-tag-add-select');
+    if (select) {
+      select.addEventListener('change', () => {
+        if (select.value) addMcDeviceTag(deviceId, deviceName, select.value, select);
+      });
+    }
+    container.querySelectorAll('[data-remove-tag]').forEach((btn) => {
+      btn.addEventListener('click', () => removeMcDeviceTag(deviceId, deviceName, btn.dataset.removeTag, btn));
+    });
+  }
+
+  function renderMcViewsMenu() {
+    const list = document.getElementById('mobicontrol-views-list');
+    if (!list) return;
+
+    const activeView = viewStates.mobicontrol.views.find((v) => String(v.id) === viewStates.mobicontrol.activeId);
+    const btn = document.getElementById('mobicontrol-views-btn');
+    if (btn) {
+      btn.innerHTML = activeView
+        ? `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:4px;vertical-align:middle;"></span>View: ${esc(activeView.name)} <span class="tab-chevron">▾</span>`
+        : `Views <span class="tab-chevron">▾</span>`;
+    }
+
+    const defaultRow = `
+      <button type="button" class="tab-dropdown-item ${viewStates.mobicontrol.activeId === null ? 'tab-dropdown-item--active' : ''}" data-mc-view-default>
+        <span class="tab-dropdown-item-dot"></span>Default
+      </button>`;
+
+    if (!viewStates.mobicontrol.views.length) {
+      list.innerHTML = defaultRow + '<div class="tab-dropdown-empty">No saved views yet</div>';
+    } else {
+      list.innerHTML = defaultRow + viewStates.mobicontrol.views.map((v) => `
+        <div class="tab-dropdown-view-row">
+          <button type="button" class="tab-dropdown-item ${viewStates.mobicontrol.activeId === String(v.id) ? 'tab-dropdown-item--active' : ''}" data-mc-view-id="${v.id}">
+            <span class="tab-dropdown-item-dot"></span>${esc(v.name)}
+          </button>
+          <button type="button" class="tab-dropdown-view-delete" data-mc-view-delete="${v.id}" title="Delete view">✕</button>
+        </div>
+      `).join('');
+    }
+
+    const defaultBtn = list.querySelector('[data-mc-view-default]');
+    if (defaultBtn) {
+      defaultBtn.addEventListener('click', () => {
+        mc.el.filterSearch.value = '';
+        mc.el.filterPlatform.value = '';
+        mcClearFilters();
+        viewStates.mobicontrol.hidden.clear();
+        // Back to automatic: renderMcTable() re-hides whatever is uninformative.
+        mcAuto.hidden.clear();
+        mcAuto.touched.clear();
+        mc.sort = { key: null, dir: 'asc' };
+        viewStates.mobicontrol.activeId = null;
+        renderColumnsDropdown('mobicontrol', MC_TOGGLE_COLUMNS, viewStates.mobicontrol.hidden);
+        updateMcSortHeaders();
+        renderMcViewsMenu();
+        renderMcTable();
+        document.getElementById('mobicontrol-views-dropdown').classList.add('hidden');
+      });
+    }
+
+    list.querySelectorAll('[data-mc-view-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const view = viewStates.mobicontrol.views.find((v) => String(v.id) === btn.dataset.mcViewId);
+        if (!view) return;
+        mc.el.filterSearch.value = view.config.search || '';
+        mc.el.filterPlatform.value = mcPlatformKeyFromSaved(view.config.platform);
+        mcFiltersFromConfig(view.config);
+        viewStates.mobicontrol.hidden = new Set(view.config.hiddenCols || []);
+        // A saved view's columns are shown exactly as saved, with no auto-hiding.
+        mcAuto.hidden.clear();
+        mcAuto.touched = new Set(MC_TOGGLE_COLUMNS.map((c) => c.key));
+        mc.sort = { key: view.config.sortKey || null, dir: view.config.sortDir || 'asc' };
+        viewStates.mobicontrol.activeId = String(view.id);
+        renderColumnsDropdown('mobicontrol', MC_TOGGLE_COLUMNS, viewStates.mobicontrol.hidden);
+        updateMcSortHeaders();
+        renderMcViewsMenu();
+        renderMcTable();
+        document.getElementById('mobicontrol-views-dropdown').classList.add('hidden');
+      });
+    });
+
+    list.querySelectorAll('[data-mc-view-delete]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.mcViewDelete;
+        if (viewStates.mobicontrol.activeId === String(id)) viewStates.mobicontrol.activeId = null;
+        try {
+          await fetch(`/api/views/mobicontrol/${id}`, { method: 'DELETE' });
+          await loadViews('mobicontrol');
+          renderMcViewsMenu();
+        } catch (_) {}
+      });
+    });
+
+    // Add Save View button at the bottom
+    const divider = document.createElement('div');
+    divider.className = 'tab-dropdown-divider';
+    list.appendChild(divider);
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'tab-dropdown-item';
+    saveBtn.textContent = 'Save current view';
+    saveBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      saveView('mobicontrol', renderMcViewsMenu, () => ({
+        search: mc.el.filterSearch.value,
+        platform: mc.el.filterPlatform.value,
+        ...mcFiltersToConfig(),
+        sortKey: mc.sort.key,
+        sortDir: mc.sort.dir,
+        hiddenCols: [...viewStates.mobicontrol.hidden],
+      }));
+    });
+    list.appendChild(saveBtn);
   }
 
   function startMcCountdown() {
@@ -562,9 +1594,7 @@
         hideError(mc.el.errorBanner);
       }
 
-      updateMcSummary(data.summary);
-      populateSelectFromData(mc.el.filterGroup, mc.devices.map((d) => d.group));
-      populateSelectFromData(mc.el.filterPlatform, mc.devices.map((d) => d.platform));
+      populateMcPlatformSelect();
       populateMcAdvGroupSelect(mc.devices);
       renderMcTable();
     } catch (err) {
@@ -575,12 +1605,16 @@
     }
   }
 
-  function updateMcSummary(s) {
-    if (!s) return;
-    mc.el.statTotal.textContent        = s.total        ?? '—';
-    mc.el.statOnline.textContent       = s.online       ?? '—';
-    mc.el.statOffline.textContent      = s.offline      ?? '—';
-    mc.el.statNonCompliant.textContent = s.nonCompliant ?? '—';
+  // The cards follow the platform switch: the whole fleet on All, otherwise just
+  // that platform. Counted the same way the server's summary is.
+  function updateMcSummary() {
+    if (!mc.devices.length) return;
+    const devs   = mcPlatformDevices();
+    const online = devs.filter((d) => d.isOnline).length;
+    mc.el.statTotal.textContent        = devs.length;
+    mc.el.statOnline.textContent       = online;
+    mc.el.statOffline.textContent      = devs.length - online;
+    mc.el.statNonCompliant.textContent = devs.filter((d) => d.compliance && d.compliance.toLowerCase().includes('non')).length;
   }
 
   function updateMcSortHeaders() {
@@ -600,17 +1634,14 @@
   function filterMcDevices(devices) {
     const q          = mc.el.filterSearch.value.trim().toLowerCase();
     const platform   = mc.el.filterPlatform.value;
-    const status     = mc.el.filterStatus.value;
-    const compliance = mc.el.filterCompliance.value;
-    const group      = mc.el.filterGroup.value;
+    // A section with nothing ticked lets everything through; otherwise the
+    // device must match at least one ticked value in that section.
+    const active = MC_FILTER_DEFS.filter((def) => mcFilters[def.key].size);
 
     return devices.filter((d) => {
       if (q && ![d.name, d.model, d.serial, d.userName, d.ip].join(' ').toLowerCase().includes(q)) return false;
-      if (platform && d.platform !== platform) return false;
-      if (status && d.status !== status) return false;
-      if (compliance && d.compliance !== compliance) return false;
-      if (group && d.group !== group) return false;
-      return true;
+      if (platform && mcPlatformKey(d) !== platform) return false;
+      return active.every((def) => [...mcFilters[def.key]].some((v) => def.has(d, v)));
     });
   }
 
@@ -631,6 +1662,9 @@
   }
 
   function renderMcTable() {
+    renderMcPlatformSwitch();
+    updateMcSummary();
+    renderMcFilterSummary();
     const filtered = filterMcDevices(mc.devices);
     const sorted   = sortMcDevices(filtered);
     const table    = document.getElementById('mc-table');
@@ -660,20 +1694,32 @@
         navigateToProfile(btn.dataset.profileId, btn.dataset.profileName);
       });
     });
+    mc.el.tableBody.querySelectorAll('.row-menu-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openMcRowMenu(btn, btn.dataset.deviceId);
+      });
+    });
+    renderMcRowMenu();
     mc.el.tableBody.querySelectorAll('.mc-compare-checkbox').forEach((cb) => {
       cb.addEventListener('click', (e) => e.stopPropagation());
       cb.addEventListener('change', () => toggleCompareDevice(cb.dataset.deviceId, cb.checked));
     });
+
+    // Apply column visibility
+    mcAutoHideColumns();
+    applyColumnVisibility('mobicontrol', 'mc-table', MC_COLUMNS);
   }
 
   function toggleCompareDevice(deviceId, checked) {
     if (checked) {
-      if (!mc.compareIds.includes(deviceId) && mc.compareIds.length < 2) mc.compareIds.push(deviceId);
+      if (!mc.compareIds.includes(deviceId)) mc.compareIds.push(deviceId);
     } else {
       mc.compareIds = mc.compareIds.filter((id) => id !== deviceId);
     }
-    mc.el.compareBtn.textContent = `Compare (${mc.compareIds.length}/2)`;
-    mc.el.compareBtn.disabled = mc.compareIds.length !== 2;
+    // Two or more can be compared; the first one ticked is the reference.
+    mc.el.compareBtn.textContent = `Compare (${mc.compareIds.length})`;
+    mc.el.compareBtn.disabled = mc.compareIds.length < 2;
     renderMcTable();
   }
 
@@ -688,7 +1734,91 @@
       mc.detailCache[deviceId] = { status: 'loading' };
       fetchMcDeviceDetail(deviceId);
     }
+    if (!mc.notesCache[deviceId]) {
+      mc.notesCache[deviceId] = { status: 'loading' };
+      fetchMcDeviceNotes(deviceId);
+    }
+    if (!mc.tagsCache[deviceId]) {
+      mc.tagsCache[deviceId] = { status: 'loading' };
+      fetchMcDeviceTags(deviceId);
+    }
     renderMcTable();
+  }
+
+  // ─── Device notes (technician troubleshooting log, local to soti.api) ────────
+
+  const TECH_NAME_KEY = 'soti_tech_name';
+
+  function getTechName() {
+    let name = localStorage.getItem(TECH_NAME_KEY);
+    if (!name) {
+      name = (window.prompt('Enter your name (used to sign device notes):') || '').trim();
+      if (name) localStorage.setItem(TECH_NAME_KEY, name);
+    }
+    return name;
+  }
+
+  async function fetchMcDeviceNotes(deviceId) {
+    try {
+      const res  = await fetch(`/api/mc/devices/${encodeURIComponent(deviceId)}/notes`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      mc.notesCache[deviceId] = { status: 'loaded', notes: data.notes || [] };
+    } catch (e) {
+      mc.notesCache[deviceId] = { status: 'error', error: e.message };
+    }
+    if (mc.expandedId === deviceId) renderMcTable();
+    if (deviceDetailModal.deviceId === deviceId) renderDeviceDetailModalBody();
+  }
+
+  async function submitMcDeviceNote(deviceId, deviceName, noteText, btn) {
+    const technician = getTechName();
+    if (!technician) return;
+    if (!noteText || !noteText.trim()) return;
+    btn.disabled = true;
+    try {
+      const res  = await fetch(`/api/mc/devices/${encodeURIComponent(deviceId)}/notes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ technician, note: noteText.trim(), deviceName }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      mc.notesCache[deviceId] = { status: 'loaded', notes: data.notes || [] };
+      renderMcTable();
+      if (deviceDetailModal.deviceId === deviceId) renderDeviceDetailModalBody();
+    } catch (e) {
+      alert('Could not save note: ' + e.message);
+      btn.disabled = false;
+    }
+  }
+
+  function buildMcNotesSection(deviceId, deviceName) {
+    const entry = mc.notesCache[deviceId] || { status: 'loading' };
+    let listHtml;
+    if (entry.status === 'loading') {
+      listHtml = '<span class="cell-na">Loading notes&hellip;</span>';
+    } else if (entry.status === 'error') {
+      listHtml = `<span class="cell-na">Failed to load notes: ${esc(entry.error)}</span>`;
+    } else if (!entry.notes.length) {
+      listHtml = '<span class="cell-na">No notes yet for this device.</span>';
+    } else {
+      listHtml = `<ul class="device-notes-list">${entry.notes.map((n) => `
+        <li class="device-note">
+          <div class="device-note-meta"><strong>${esc(n.technician)}</strong> <span class="cell-na">${esc(fmtReportDate(n.created_at))}</span></div>
+          <div class="device-note-text">${esc(n.note)}</div>
+        </li>`).join('')}</ul>`;
+    }
+
+    return `
+      <h4>Notes</h4>
+      <div class="device-notes-section">
+        ${listHtml}
+        <div class="device-note-form">
+          <textarea class="device-note-input" placeholder="Add a note (e.g. pulled for battery replacement)&hellip;" rows="2"></textarea>
+          <button type="button" class="btn btn--sm device-note-add-btn">Add Note</button>
+        </div>
+      </div>`;
   }
 
   async function fetchMcDeviceDetail(deviceId) {
@@ -709,6 +1839,7 @@
       mc.detailCache[deviceId] = { status: 'error', error: e.message };
     }
     if (mc.expandedId === deviceId) renderMcTable();
+    if (deviceDetailModal.deviceId === deviceId) renderDeviceDetailModalBody();
   }
 
   function isProfileStatusHealthy(status) {
@@ -745,6 +1876,141 @@
     return `<h4>Profiles</h4>${rows}`;
   }
 
+  // ─── Row actions menu (the ⋯ beside a device's name) ────────────────────────
+  // One menu, moved to whichever row asked for it. It sits outside the table so
+  // the 60-second refresh redrawing the rows doesn't close it. Tags here are the
+  // dashboard's own (saved locally), the same ones the detail panel edits.
+  const mcRowMenu = { el: null, deviceId: null, open: null, anchor: null };
+
+  // The other devices in the same MobiControl group (same full path, so two
+  // groups that merely share a name are not mixed).
+  function mcGroupMates(d) {
+    return mc.devices.filter((x) => x.id !== d.id && x.groupPath === d.groupPath);
+  }
+
+  function closeMcRowMenu() {
+    if (!mcRowMenu.deviceId) return;
+    mcRowMenu.deviceId = null;
+    mcRowMenu.el.classList.add('hidden');
+    document.querySelectorAll('.row-menu-btn[aria-expanded="true"]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+  }
+
+  function renderMcRowMenu() {
+    if (!mcRowMenu.deviceId) return;
+    const d = mc.devices.find((x) => x.id === mcRowMenu.deviceId);
+    if (!d) { closeMcRowMenu(); return; }
+    const tags      = d.tags || [];
+    const inCompare = mc.compareIds.includes(d.id);
+    const groupMates = mcGroupMates(d).length;
+    const tagRows   = mc.tagCatalog.map((t) => {
+      const on = tags.includes(t.key);
+      return `
+        <button type="button" class="tab-dropdown-item" data-row-tag="${esc(t.key)}" role="menuitemcheckbox" aria-checked="${on}">
+          <span class="row-menu-check">${on ? '✓' : ''}</span>
+          <span class="row-menu-swatch" style="background:${esc(t.color)}"></span>${esc(t.label)}
+        </button>`;
+    }).join('');
+    // Tags fold away like a filter does, so the menu stays short as actions are
+    // added. The row says what is applied without opening it.
+    const open    = mcRowMenu.open === 'tags';
+    const applied = tags.length === 0 ? 'None' : tags.length === 1 ? getTagDef(tags[0]).label : `${tags.length} applied`;
+    mcRowMenu.el.innerHTML = `
+      <div class="row-menu-header">
+        <span class="row-menu-caption">Device</span>
+        <span class="row-menu-name">${esc(d.name)}</span>
+      </div>
+      <div class="filters-section${open ? ' is-open' : ''}">
+        <button type="button" class="filters-head" data-row-toggle="tags" aria-expanded="${open}">
+          <span class="filters-head-label">Tags</span>
+          <span class="filters-head-value${tags.length ? ' has-value' : ''}">${esc(applied)}</span>
+          <span class="tab-chevron">▾</span>
+        </button>
+        <div class="filters-body">${tagRows || '<div class="tab-dropdown-empty">No tags defined</div>'}</div>
+      </div>
+      <div class="filters-section">
+        <button type="button" class="filters-head" data-row-action="details" role="menuitem">
+          <span class="filters-head-label">${mc.expandedId === d.id ? 'Hide details' : 'Open details and notes'}</span>
+        </button>
+      </div>
+      <div class="filters-section">
+        <button type="button" class="filters-head" data-row-action="compare" role="menuitem">
+          <span class="filters-head-label">${inCompare ? 'Remove from compare' : 'Add to compare'}</span>
+        </button>
+      </div>
+      <div class="filters-section">
+        <button type="button" class="filters-head" data-row-action="compare-group" role="menuitem"${groupMates ? '' : ' disabled'}>
+          <span class="filters-head-label">Compare with its group</span>
+          <span class="filters-head-value">${groupMates ? `${groupMates} other${groupMates === 1 ? '' : 's'}` : 'Only device'}</span>
+        </button>
+      </div>`;
+  }
+
+  function openMcRowMenu(btn, deviceId) {
+    if (!mcRowMenu.el) {
+      const el = document.createElement('div');
+      el.className = 'tab-dropdown row-menu hidden';
+      el.setAttribute('role', 'menu');
+      document.getElementById('tab-mobicontrol').appendChild(el);
+      mcRowMenu.el = el;
+
+      el.addEventListener('click', (ev) => {
+        const d = mc.devices.find((x) => x.id === mcRowMenu.deviceId);
+        const item = ev.target.closest('button');
+        if (!d || !item) return;
+        if (item.dataset.rowToggle) {
+          // Folded in place rather than redrawn: redrawing would detach the
+          // button just clicked, and the outside-click check would close the menu.
+          mcRowMenu.open = mcRowMenu.open === item.dataset.rowToggle ? null : item.dataset.rowToggle;
+          const isOpen = mcRowMenu.open !== null;
+          item.closest('.filters-section').classList.toggle('is-open', isOpen);
+          item.setAttribute('aria-expanded', isOpen);
+          positionMcRowMenu();
+          return;
+        }
+        if (item.dataset.rowTag) {
+          // Stays open so several tags can be set in one go; renderMcTable()
+          // redraws the ticks once the change is saved.
+          if ((d.tags || []).includes(item.dataset.rowTag)) removeMcDeviceTag(d.id, d.name, item.dataset.rowTag, item);
+          else addMcDeviceTag(d.id, d.name, item.dataset.rowTag, item);
+          return;
+        }
+        closeMcRowMenu();
+        if (item.dataset.rowAction === 'details') toggleMcDeviceDetail(d.id);
+        if (item.dataset.rowAction === 'compare') { toggleCompareDevice(d.id, !mc.compareIds.includes(d.id)); renderMcTable(); }
+        if (item.dataset.rowAction === 'compare-group') {
+          openDeviceCompare([d.id, ...mcGroupMates(d).map((x) => x.id)], `its group (${d.group})`);
+        }
+      });
+      document.addEventListener('click', (ev) => {
+        if (!mcRowMenu.el.contains(ev.target) && !ev.target.closest('.row-menu-btn')) closeMcRowMenu();
+      });
+      document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeMcRowMenu(); });
+      window.addEventListener('scroll', closeMcRowMenu, true);
+      window.addEventListener('resize', closeMcRowMenu);
+    }
+
+    if (mcRowMenu.deviceId === deviceId) { closeMcRowMenu(); return; }
+    closeMcRowMenu();
+    mcRowMenu.deviceId = deviceId;
+    mcRowMenu.open     = null; // every section starts folded
+    mcRowMenu.anchor   = btn.getBoundingClientRect();
+    btn.setAttribute('aria-expanded', 'true');
+    renderMcRowMenu();
+    mcRowMenu.el.classList.remove('hidden');
+    positionMcRowMenu();
+  }
+
+  // Below the ⋯ button, or above it when there isn't room. Run again whenever a
+  // section opens, since that changes the menu's height.
+  function positionMcRowMenu() {
+    const el = mcRowMenu.el;
+    const r  = mcRowMenu.anchor;
+    const h  = el.offsetHeight;
+    const w  = el.offsetWidth;
+    el.style.top  = (r.bottom + 4 + h > window.innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4) + 'px';
+    el.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+  }
+
   function buildMcRow(d) {
     const tr = document.createElement('tr');
     tr.dataset.deviceId = d.id;
@@ -753,10 +2019,11 @@
     if (d.compliance && d.compliance.toLowerCase().includes('non')) tr.classList.add('row-alert');
 
     const isChecked = mc.compareIds.includes(d.id);
-    const checkboxDisabled = !isChecked && mc.compareIds.length >= 2;
     tr.innerHTML = [
-      `<td><input type="checkbox" class="mc-compare-checkbox" data-device-id="${esc(d.id)}" ${isChecked ? 'checked' : ''} ${checkboxDisabled ? 'disabled' : ''} aria-label="Select ${esc(d.name)} for comparison" /></td>`,
-      `<td><span class="cell-name">${esc(d.name) || '<span class="cell-na">—</span>'}</span></td>`,
+      `<td><input type="checkbox" class="mc-compare-checkbox" data-device-id="${esc(d.id)}" ${isChecked ? 'checked' : ''} aria-label="Select ${esc(d.name)} for comparison" /></td>`,
+      `<td><div class="cell-name-wrap"><span class="cell-name">${esc(d.name) || '<span class="cell-na">—</span>'}</span>` +
+        `<button type="button" class="row-menu-btn" data-device-id="${esc(d.id)}" aria-haspopup="true" aria-expanded="${mcRowMenu.deviceId === d.id}" aria-label="Actions for ${esc(d.name)}" title="Actions">⋯</button></div></td>`,
+      `<td class="cell-tags">${buildMcTagChipsReadonly(d.tags)}</td>`,
       `<td>${buildPlatformBadge(d.platform)}</td>`,
       `<td><span class="cell-model" title="${esc(d.model)}">${esc(d.model) || '<span class="cell-na">—</span>'}</span></td>`,
       `<td class="cell-group">${d.groupPath && d.groupPath !== d.group
@@ -765,7 +2032,7 @@
       `<td>${buildStatusBadge(d.isOnline)}</td>`,
       `<td class="cell-os">${esc(d.osVersion) || '<span class="cell-na">—</span>'}</td>`,
       `<td class="cell-firmware" title="${esc(d.firmware)}">${esc(d.firmware) || '<span class="cell-na">—</span>'}</td>`,
-      `<td class="cell-lastseen">${d.lastCheckIn ? relativeTime(new Date(d.lastCheckIn)) : '<span class="cell-na">—</span>'}</td>`,
+      `<td class="cell-lastseen">${whenHtml(d.lastCheckIn)}</td>`,
       `<td class="cell-mc-user">${esc(d.userName) || '<span class="cell-na">—</span>'}</td>`,
       `<td>${buildComplianceBadge(d.compliance)}</td>`,
     ].join('');
@@ -787,84 +2054,88 @@
     return gb >= 1 ? `${gb.toFixed(1)} GB` : `${(num / (1024 ** 2)).toFixed(0)} MB`;
   }
 
+  // Shared between the MobiControl tab's inline expanded row and the
+  // standalone Device Detail modal (opened by clicking a device tag
+  // elsewhere, e.g. Profile & Policy Coverage) so both show identical data.
+  function buildDeviceDetailContent(deviceId, deviceName, data) {
+    const detail = data.detail || {};
+    const mem    = detail.Memory || {};
+    const av     = detail.Antivirus || {};
+    const attrs  = data.customAttributes || [];
+
+    const storageSection = `
+      <h4>Storage &amp; Battery</h4>
+      <div class="detail-stat-grid">
+        ${statRow('Battery', detail.BatteryStatus != null ? `${detail.BatteryStatus}%` : null)}
+        ${statRow('Total Storage', formatBytes(mem.TotalStorage))}
+        ${statRow('Available Storage', formatBytes(mem.AvailableStorage))}
+        ${statRow('Total Memory', formatBytes(mem.TotalMemory))}
+        ${statRow('Available Memory', formatBytes(mem.AvailableMemory))}
+        ${statRow('Last Virus Scan', av.LastVirusScan ? relativeTime(new Date(av.LastVirusScan)) : null)}
+        ${statRow('Infected Files', av.InfectedFilesCount)}
+      </div>`;
+
+    const securitySection = `
+      <h4>Enrollment &amp; Security</h4>
+      <div class="detail-stat-grid">
+        ${statRow('Agent Version', detail.AgentVersion)}
+        ${statRow('Android API Level', detail.AndroidApiLevel)}
+        ${statRow('Device Admin', detail.AndroidDeviceAdmin)}
+        ${statRow('SafetyNet Attestation', detail.SafetynetAttestationStatus)}
+        ${statRow('Android Enterprise', detail.AndroidForWork && detail.AndroidForWork.AfwProvisionStage)}
+        ${statRow('Enterprise Name', detail.AndroidForWork && detail.AndroidForWork.AndroidEnterpriseName)}
+        ${statRow('Exchange Status', detail.ExchangeStatus)}
+        ${statRow('Exchange Blocked', detail.ExchangeBlocked)}
+      </div>`;
+
+    const attrsSection = attrs.length
+      ? `<h4>Custom Attributes</h4>
+         <div class="detail-stat-grid">
+           ${attrs.map((a) => statRow(a.Name, a.Value)).join('') || '<span class="cell-na">No values set</span>'}
+         </div>`
+      : '';
+
+    return `
+      <div class="mcapp-detail">
+        ${storageSection}
+        ${securitySection}
+        ${buildMcProfilesSection(data.profiles)}
+        ${attrsSection}
+        ${buildMcTagsSection(deviceId, deviceName)}
+        ${buildMcNotesSection(deviceId, deviceName)}
+        <h4>All Fields</h4>
+        <pre class="mcapp-schema">${highlightJson(detail)}</pre>
+      </div>`;
+  }
+
   function buildMcDeviceDetailRow(deviceId) {
     const tr = document.createElement('tr');
     tr.className = 'mc-detail-row';
     const entry = mc.detailCache[deviceId] || { status: 'loading' };
+    const device = mc.devices.find((d) => d.id === deviceId);
+    const deviceName = device ? device.name : '';
 
     let inner;
     if (entry.status === 'loading') {
-      inner = '<span class="cell-na">Loading device detail&hellip;</span>';
+      inner = `<span class="cell-na">Loading device detail&hellip;</span>${buildMcTagsSection(deviceId, deviceName)}${buildMcNotesSection(deviceId, deviceName)}`;
     } else if (entry.status === 'error') {
-      inner = `<span class="cell-na">Failed to load detail: ${esc(entry.error)}</span>`;
+      inner = `<span class="cell-na">Failed to load detail: ${esc(entry.error)}</span>${buildMcTagsSection(deviceId, deviceName)}${buildMcNotesSection(deviceId, deviceName)}`;
     } else {
-      const detail = entry.data.detail || {};
-      const mem    = detail.Memory || {};
-      const av     = detail.Antivirus || {};
-      const attrs  = entry.data.customAttributes || [];
-
-      const storageSection = `
-        <h4>Storage &amp; Battery</h4>
-        <div class="detail-stat-grid">
-          ${statRow('Battery', detail.BatteryStatus != null ? `${detail.BatteryStatus}%` : null)}
-          ${statRow('Total Storage', formatBytes(mem.TotalStorage))}
-          ${statRow('Available Storage', formatBytes(mem.AvailableStorage))}
-          ${statRow('Total Memory', formatBytes(mem.TotalMemory))}
-          ${statRow('Available Memory', formatBytes(mem.AvailableMemory))}
-          ${statRow('Last Virus Scan', av.LastVirusScan ? relativeTime(new Date(av.LastVirusScan)) : null)}
-          ${statRow('Infected Files', av.InfectedFilesCount)}
-        </div>`;
-
-      const securitySection = `
-        <h4>Enrollment &amp; Security</h4>
-        <div class="detail-stat-grid">
-          ${statRow('Agent Version', detail.AgentVersion)}
-          ${statRow('Android API Level', detail.AndroidApiLevel)}
-          ${statRow('Device Admin', detail.AndroidDeviceAdmin)}
-          ${statRow('SafetyNet Attestation', detail.SafetynetAttestationStatus)}
-          ${statRow('Android Enterprise', detail.AndroidForWork && detail.AndroidForWork.AfwProvisionStage)}
-          ${statRow('Enterprise Name', detail.AndroidForWork && detail.AndroidForWork.AndroidEnterpriseName)}
-          ${statRow('Exchange Status', detail.ExchangeStatus)}
-          ${statRow('Exchange Blocked', detail.ExchangeBlocked)}
-        </div>`;
-
-      const attrsSection = attrs.length
-        ? `<h4>Custom Attributes</h4>
-           <div class="detail-stat-grid">
-             ${attrs.map((a) => statRow(a.Name, a.Value)).join('') || '<span class="cell-na">No values set</span>'}
-           </div>`
-        : '';
-
-      inner = `
-        <div class="mcapp-detail">
-          ${storageSection}
-          ${securitySection}
-          ${buildMcProfilesSection(entry.data.profiles)}
-          ${attrsSection}
-          <h4>All Fields</h4>
-          <pre class="mcapp-schema">${highlightJson(detail)}</pre>
-        </div>`;
+      inner = buildDeviceDetailContent(deviceId, deviceName, entry.data);
     }
 
-    tr.innerHTML = `<td colspan="11">${inner}</td>`;
+    tr.innerHTML = `<td colspan="12">${inner}</td>`;
+
+    const addBtn = tr.querySelector('.device-note-add-btn');
+    if (addBtn) {
+      addBtn.addEventListener('click', () => {
+        const textarea = tr.querySelector('.device-note-input');
+        submitMcDeviceNote(deviceId, deviceName, textarea.value, addBtn);
+      });
+    }
+    wireMcTagsControls(tr, deviceId, deviceName);
+
     return tr;
-  }
-
-  const PLATFORM_COLORS = {
-    android: { bg: '#dcfce7', color: '#15803d' },
-    ios:     { bg: '#dbeafe', color: '#1d4ed8' },
-    windows: { bg: '#e0f2fe', color: '#0369a1' },
-    macos:   { bg: '#f3e8ff', color: '#7e22ce' },
-    linux:   { bg: '#fef9c3', color: '#854d0e' },
-  };
-
-  function buildPlatformBadge(platform) {
-    if (!platform) return '<span class="cell-na">—</span>';
-    const key = platform.toLowerCase().split(/[^a-z]/)[0];
-    const style = PLATFORM_COLORS[key];
-    if (style)
-      return `<span class="badge" style="background:${style.bg};color:${style.color}">${esc(platform)}</span>`;
-    return `<span class="badge badge--platform-other">${esc(platform)}</span>`;
   }
 
   function buildComplianceBadge(compliance) {
@@ -1004,11 +2275,11 @@
     noResults.classList.add('hidden');
     body.innerHTML = filtered.map((r) => `
       <tr>
-        <td>${r.family || ''}</td>
+        <td>${esc(platformLabel(r.family))}</td>
         <td>${r.SettingName || ''}</td>
         <td>${r.IsInherited ? 'Yes' : 'No'}</td>
         <td>${r.InheritsFrom || '<span class="cell-na">—</span>'}</td>
-        <td>${r.LastUpdate ? new Date(r.LastUpdate).toLocaleString() : ''}</td>
+        <td class="cell-lastseen">${whenHtml(r.LastUpdate)}</td>
         <td>${r.ConfiguredBy || '<span class="cell-na">—</span>'}</td>
       </tr>
     `).join('');
@@ -1040,6 +2311,23 @@
     { key: 'perms',    label: 'Permissions', index: 8 },
     { key: 'status',   label: 'Status',      index: 9 },
   ];
+
+  // What each column writes to the CSV export, keyed like MCAPPS_COLUMNS. These use
+  // the same lookups as the table: permissions and status are not fields on the app.
+  const MCAPPS_EXPORT_VALUES = {
+    name:     (a) => a.AppName || '',
+    platform: (a) => platformLabel(a.platform),
+    version:  (a) => a.AppVersion || '',
+    author:   (a) => a.AppAuthor || '',
+    pkg:      (a) => a.AppPackageId || '',
+    origin:   (a) => mcAppOriginLabel(a),
+    perms:    (a) => mcAppPermissions(a).length,
+    status:   (a) => {
+      if (!mcAppActiveStatusLoaded) return 'Checking';
+      const st = mcAppActiveStatus[a.ReferenceId || a.AppPackageId || ''];
+      return st && st.active ? 'Active' : 'Inactive';
+    },
+  };
 
   let mcAppsHiddenCols = new Set(); // column keys currently hidden
   let mcAppsSort = { key: null, dir: 'asc' };
@@ -1078,6 +2366,21 @@
 
     renderMcAppsColumnsMenu();
     document.getElementById('mcapps-save-view-btn').addEventListener('click', saveMcAppsView);
+
+    // CSV export for apps
+    const mcappsCsvBtn = document.getElementById('mcapps-csv-btn');
+    if (mcappsCsvBtn) {
+      // Exports what is on screen: the filtered rows, in the sort shown, with the
+      // columns ticked in Columns (the icon column has nothing to export).
+      mcappsCsvBtn.addEventListener('click', () => {
+        const cols = MCAPPS_COLUMNS.filter((c) => MCAPPS_EXPORT_VALUES[c.key] && !mcAppsHiddenCols.has(c.key));
+        const apps = sortMcApps(filterMcApps(mcApps));
+        const name = exportFileName('mobicontrol-apps',
+          [filterLabel(document.getElementById('mcapps-source-filter'))],
+          document.getElementById('mcapps-search').value.trim());
+        downloadCsvData(name, cols.map((c) => c.label), apps.map((a) => cols.map((c) => MCAPPS_EXPORT_VALUES[c.key](a))));
+      });
+    }
 
     document.querySelectorAll('#mcapps-table th[data-sort-mcapp]').forEach((th) => {
       th.addEventListener('click', () => {
@@ -1242,6 +2545,21 @@
         } catch (_) {}
       });
     });
+
+    // Add Save View button at the bottom
+    const divider = document.createElement('div');
+    divider.className = 'tab-dropdown-divider';
+    list.appendChild(divider);
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'tab-dropdown-item';
+    saveBtn.textContent = 'Save current view';
+    saveBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      saveMcAppsView();
+    });
+    list.appendChild(saveBtn);
   }
 
   async function saveMcAppsView() {
@@ -1262,9 +2580,39 @@
     }
   }
 
+  let mcAppsLoadPromise = null;
   async function loadMcAppsIfNeeded() {
     if (mcAppsLoaded) return;
-    await fetchMcApps();
+    // Share an in-flight load so a cross-link can await the same fetch switchTab started.
+    if (!mcAppsLoadPromise) mcAppsLoadPromise = fetchMcApps().finally(() => { mcAppsLoadPromise = null; });
+    await mcAppsLoadPromise;
+  }
+
+  // ─── App Management cross-links (By App <-> By Policy) ───────────────────────
+
+  async function openAppPolicy(referenceId, nameHint, familyHint) {
+    if (!appPoliciesTab.loaded) await fetchAppPoliciesList();
+    const policy = appPoliciesTab.all.find((p) => p.ReferenceId === referenceId);
+    navigateToAppPolicy(referenceId, policy ? policy.Name : nameHint, policy ? policy.Family : familyHint);
+  }
+
+  // Apple enterprise apps carry the itms-services URL as AppPackageId in the catalog
+  // but the bundle id in policy app lists, so match on ReferenceId first.
+  async function openAppFromPolicy(referenceId, packageId) {
+    switchTab('mcapps');
+    await loadMcAppsIfNeeded();
+    const match = (referenceId && mcApps.find((a) => a.ReferenceId === referenceId))
+      || mcApps.find((a) => a.AppPackageId === packageId || a.StrongId === packageId);
+    document.getElementById('mcapps-search').value = match ? (match.AppPackageId || match.AppName || '') : (packageId || '');
+    document.getElementById('mcapps-source-filter').value = '';
+    mcAppsExpandedId = match ? (match.ReferenceId || match.AppPackageId) : null;
+    renderMcAppsTable(mcApps);
+  }
+
+  // The server caches app-management reads for a few minutes (shared by the Apps
+  // and App Policies tabs); explicit Refresh clicks clear it so they get live data.
+  async function clearMcAppsCache() {
+    try { await fetch('/api/mc/apps/cache/clear', { method: 'POST' }); } catch (_) { /* still refetch below */ }
   }
 
   async function fetchMcApps() {
@@ -1358,25 +2706,29 @@
     document.getElementById('stat-mcapps-macos').textContent         = macCount;
   }
 
+  // The apps left after the source filter and search box — used by the table and the CSV export.
+  function filterMcApps(apps) {
+    const term     = document.getElementById('mcapps-search').value.trim().toLowerCase();
+    const source   = document.getElementById('mcapps-source-filter').value;
+    const bySource = source ? apps.filter((a) => a._source === source) : apps;
+    if (!term) return bySource;
+    return bySource.filter((a) => {
+      const id     = a.ReferenceId || a.AppPackageId || '';
+      const active = mcAppActiveStatus[id] ? mcAppActiveStatus[id].active : false;
+      const statusText = active ? 'active' : 'inactive';
+      return (a.AppName || '').toLowerCase().includes(term) ||
+        (a.AppPackageId || '').toLowerCase().includes(term) ||
+        (a.AppAuthor || '').toLowerCase().includes(term) ||
+        statusText.includes(term);
+    });
+  }
+
   function renderMcAppsTable(apps) {
     updateMcAppsStats(apps);
 
     const body      = document.getElementById('mcapps-table-body');
     const noResults = document.getElementById('mcapps-no-results');
-    const term      = document.getElementById('mcapps-search').value.trim().toLowerCase();
-    const source    = document.getElementById('mcapps-source-filter').value;
-    const bySource  = source ? apps.filter((a) => a._source === source) : apps;
-    const filtered  = term
-      ? bySource.filter((a) => {
-          const id     = a.ReferenceId || a.AppPackageId || '';
-          const active = mcAppActiveStatus[id] ? mcAppActiveStatus[id].active : false;
-          const statusText = active ? 'active' : 'inactive';
-          return (a.AppName || '').toLowerCase().includes(term) ||
-            (a.AppPackageId || '').toLowerCase().includes(term) ||
-            (a.AppAuthor || '').toLowerCase().includes(term) ||
-            statusText.includes(term);
-        })
-      : bySource;
+    const filtered  = filterMcApps(apps);
 
     if (!apps.length) {
       noResults.classList.add('hidden');
@@ -1402,9 +2754,10 @@
     });
 
     body.querySelectorAll('[data-applied-to-action]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
+      btn.addEventListener('click', async (e) => {
         e.stopPropagation();
         const appId = btn.dataset.appliedToAction;
+        if (btn.hasAttribute('data-applied-to-refresh')) await clearMcAppsCache();
         fetchMcAppliedTo(appId, apps);
       });
     });
@@ -1463,10 +2816,10 @@
       });
     });
 
-    body.querySelectorAll('.mcapp-log-btn').forEach((btn) => {
+    body.querySelectorAll('.open-policy-btn').forEach((btn) => {
       btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        openMcAppLogsModal(btn.dataset.logApp, btn.dataset.logDevice, btn.dataset.logRule);
+        e.stopPropagation(); // also keeps the Applied To policy header from toggling
+        openAppPolicy(btn.dataset.policyRef, btn.dataset.policyName, btn.dataset.policyFamily);
       });
     });
 
@@ -1518,7 +2871,7 @@
     const app = mcApps.find((a) => (a.ReferenceId || a.AppPackageId) === appId);
     let endpoint;
     if (app && app._source === 'GooglePlayStore') endpoint = `/api/mc/apps/googleplay/${encodeURIComponent(appId)}/applied-to`;
-    else if (app && app.platform === 'ios') endpoint = `/api/mc/apps/apple/${encodeURIComponent(appId)}/applied-to`;
+    else if (app && (app.platform === 'ios' || app.platform === 'macos')) endpoint = `/api/mc/apps/apple/${encodeURIComponent(appId)}/applied-to`;
     else endpoint = `/api/mc/apps/enterprise/${encodeURIComponent(appId)}/applied-to`;
 
     try {
@@ -1544,7 +2897,7 @@
     if (!app) return null;
     if (app._source === 'GooglePlayStore') return `/api/mc/apps/googleplay/${encodeURIComponent(app.AppPackageId)}/configs`;
     if (app._source === 'Enterprise' && app.platform === 'android') return `/api/mc/apps/enterprise/${encodeURIComponent(app.ReferenceId)}/configs`;
-    if ((app._source === 'AppleAppStore' || app._source === 'Enterprise') && app.platform === 'ios') return `/api/mc/apps/apple/${encodeURIComponent(app.ReferenceId)}/configs`;
+    if ((app._source === 'AppleAppStore' || app._source === 'Enterprise') && (app.platform === 'ios' || app.platform === 'macos')) return `/api/mc/apps/apple/${encodeURIComponent(app.ReferenceId)}/configs`;
     return null;
   }
 
@@ -1588,6 +2941,7 @@
     if (!configs.length) {
       return '<span class="cell-na">No policy currently includes this app</span>';
     }
+    const famHint = mcAppPolicyFamily(appId);
 
     return configs.map((c, i) => {
       let parsed = null;
@@ -1606,6 +2960,7 @@
           <div class="detail-profile-header">
             <strong>${esc(c.policyName)}</strong>
             <span class="badge${c.policyStatus === 'Assigned' ? ' badge--online' : ' badge--compliance-unknown'}">${esc(c.policyStatus)}</span>
+            <button type="button" class="btn btn--sm open-policy-btn" data-policy-ref="${esc(c.policyReferenceId)}" data-policy-name="${esc(c.policyName)}" data-policy-family="${famHint}">Open Policy &rarr;</button>
             <button type="button" class="btn btn--sm view-policy-log-btn" data-policy-ref="${esc(c.policyReferenceId)}" data-policy-name="${esc(c.policyName)}">View Full Policy Log</button>
             ${parsed !== null ? `<button type="button" class="btn btn--sm view-app-policy-config-btn" data-app-id="${esc(appId)}" data-config-index="${i}">Fullscreen / Export</button>` : ''}
           </div>
@@ -1617,11 +2972,165 @@
     }).join('');
   }
 
+  // Policy family for an app's policies — only a fallback for openAppPolicy if the
+  // policy isn't in the loaded policy list.
+  function mcAppPolicyFamily(appId) {
+    const app = mcApps.find((a) => (a.ReferenceId || a.AppPackageId) === appId);
+    return app && app.platform === 'android' ? 'Android' : 'Apple';
+  }
+
   // Devices explicitly targeted by group (respecting subgroups) — cross-referenced
   // against the already-loaded MobiControl device list rather than a second API call.
   function devicesForGroupPath(groupPath) {
     return mc.devices.filter((d) =>
       d.groupPath === groupPath || (d.groupPath || '').startsWith(groupPath + '\\'));
+  }
+
+  // ─── Device list (shared by By App "Applied To" and By Policy "Assigned To") ──
+  // Compact (default): one column per department — parsed from the fleet's
+  // "Department - NNN" naming — with a number chip per device (green = online).
+  // List: sortable/filterable table. Lists live inside HTML that's rebuilt as a
+  // string, so state is kept here by key and events are delegated (see
+  // initDeviceLists) — filtering/sorting redraws only that list's body.
+  let deviceListMode = 'compact'; // shared by every list, so the choice sticks
+  const deviceLists = {}; // key -> { rows, showLogs, term, sortKey, sortDir }
+  const DEVICE_NAME_RE = /^(.*?)\s*-\s*(\d+)\s*$/;
+
+  // devices: [{ id, name, logRule? , parentPath? }] — enriched from the loaded MC device list.
+  function buildDeviceList(key, devices, opts = {}) {
+    const byId = new Map(mc.devices.map((d) => [d.id, d]));
+    const rows = devices.map((d) => {
+      const full = byId.get(d.id) || {};
+      const name = full.name || d.name || d.id || '';
+      const m = name.match(DEVICE_NAME_RE);
+      return {
+        id: d.id, name,
+        dept: m ? m[1] : 'Other',
+        num: m ? m[2] : null,
+        model: full.model || '',
+        isOnline: full.isOnline === true,
+        lastCheckIn: full.lastCheckIn || null,
+        battery: full.battery ?? null,
+        parentPath: d.parentPath || '',
+        logApp: opts.logApp || null,
+        logRule: d.logRule || null,
+      };
+    });
+    const prev = deviceLists[key] || {};
+    deviceLists[key] = {
+      rows, showLogs: !!opts.logApp,
+      term: prev.term || '', sortKey: prev.sortKey || 'name', sortDir: prev.sortDir || 'asc',
+    };
+    if (!rows.length) return '<span class="cell-na">No matching devices currently in our device list</span>';
+    const online = rows.filter((r) => r.isOnline).length;
+    return `
+      <div class="devlist" data-devlist-key="${esc(key)}">
+        <div class="devlist-bar">
+          <span class="cell-na">${rows.length} device${rows.length === 1 ? '' : 's'} · ${online} online</span>
+          <input type="search" class="devlist-search" placeholder="Filter devices&hellip;" value="${esc(deviceLists[key].term)}" />
+          <div class="appmgmt-toggle" role="group" aria-label="Device list layout">
+            <button type="button" class="btn btn--sm appmgmt-toggle-btn${deviceListMode === 'compact' ? ' appmgmt-toggle-btn--active' : ''}" data-devlist-mode="compact">Compact</button>
+            <button type="button" class="btn btn--sm appmgmt-toggle-btn${deviceListMode === 'list' ? ' appmgmt-toggle-btn--active' : ''}" data-devlist-mode="list">List</button>
+          </div>
+        </div>
+        <div class="devlist-body">${buildDeviceListBody(key)}</div>
+      </div>`;
+  }
+
+  function buildDeviceListBody(key) {
+    const st = deviceLists[key];
+    const term = st.term.trim().toLowerCase();
+    const rows = term
+      ? st.rows.filter((r) => `${r.name} ${r.dept} ${r.model}`.toLowerCase().includes(term))
+      : st.rows;
+    if (!rows.length) return '<span class="cell-na">No devices match this filter</span>';
+    const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true });
+    const chipTitle = (r) => [r.name, r.model, r.isOnline ? 'Online' : 'Offline',
+      r.lastCheckIn ? `last check-in ${new Date(r.lastCheckIn).toLocaleString()}` : null].filter(Boolean).join(' · ');
+
+    if (deviceListMode === 'compact') {
+      const depts = new Map();
+      rows.forEach((r) => { if (!depts.has(r.dept)) depts.set(r.dept, []); depts.get(r.dept).push(r); });
+      // Biggest departments first; "Other" (names that don't follow the pattern) always last.
+      const ordered = [...depts.entries()].sort((a, b) =>
+        (a[0] === 'Other') - (b[0] === 'Other') || b[1].length - a[1].length || a[0].localeCompare(b[0]));
+      return `<div class="devlist-depts">${ordered.map(([dept, list]) => `
+        <div class="devlist-dept">
+          <div class="devlist-dept-head"><strong>${esc(dept)}</strong>
+            <span class="cell-na">${list.length} · ${list.filter((r) => r.isOnline).length} online</span></div>
+          <div class="devlist-chips">${list.slice().sort(byName).map((r) => `
+            <button type="button" class="devchip${r.isOnline ? ' devchip--on' : ''}" data-devchip-id="${esc(r.id)}" data-devchip-name="${esc(r.name)}"
+              title="${esc(chipTitle(r))}">${esc(r.num || r.name)}</button>`).join('')}</div>
+        </div>`).join('')}</div>`;
+    }
+
+    const cmp = {
+      name: byName,
+      dept: (a, b) => a.dept.localeCompare(b.dept) || byName(a, b),
+      model: (a, b) => a.model.localeCompare(b.model) || byName(a, b),
+      online: (a, b) => (b.isOnline - a.isOnline) || byName(a, b),
+      lastCheckIn: (a, b) => (new Date(b.lastCheckIn || 0) - new Date(a.lastCheckIn || 0)),
+      battery: (a, b) => (parseFloat(b.battery ?? -1) - parseFloat(a.battery ?? -1)),
+    }[st.sortKey] || byName;
+    const sorted = rows.slice().sort(cmp);
+    if (st.sortDir === 'desc') sorted.reverse();
+    const th = (k, label) => `<th class="sortable${st.sortKey === k ? (st.sortDir === 'asc' ? ' sort-asc' : ' sort-desc') : ''}" data-devlist-sort="${k}">${label} <span class="sort-icon">${st.sortKey === k ? (st.sortDir === 'asc' ? '↑' : '↓') : '↕'}</span></th>`;
+    return `
+      <table class="printer-table devlist-table">
+        <thead><tr>${th('name', 'Name')}${th('dept', 'Department')}${th('model', 'Model')}${th('online', 'Online')}${th('lastCheckIn', 'Last Check-in')}${th('battery', 'Battery')}${st.showLogs ? '<th>Logs</th>' : ''}</tr></thead>
+        <tbody>${sorted.map((r) => `
+          <tr>
+            <td><button type="button" class="devlist-name" data-devchip-id="${esc(r.id)}" data-devchip-name="${esc(r.name)}">${esc(r.name)}</button>
+              ${r.parentPath ? `<span class="cell-na" title="${esc(r.parentPath)}">(${esc(r.parentPath.split('\\').filter(Boolean).pop())})</span>` : ''}</td>
+            <td>${esc(r.dept)}</td>
+            <td>${esc(r.model) || '<span class="cell-na">—</span>'}</td>
+            <td>${buildStatusBadge(r.isOnline)}</td>
+            <td class="cell-lastseen">${r.lastCheckIn ? relativeTime(new Date(r.lastCheckIn)) : '<span class="cell-na">—</span>'}</td>
+            <td>${buildBatteryCell(r.battery)}</td>
+            ${st.showLogs ? `<td>${r.logRule ? `<button type="button" class="mcapp-log-btn" data-log-app="${esc(r.logApp)}" data-log-device="${esc(r.id)}" data-log-rule="${esc(r.logRule)}">View logs</button>` : ''}</td>` : ''}
+          </tr>`).join('')}</tbody>
+      </table>`;
+  }
+
+  function redrawDeviceList(container) {
+    const key = container.dataset.devlistKey;
+    if (!deviceLists[key]) return;
+    container.querySelector('.devlist-body').innerHTML = buildDeviceListBody(key);
+    container.querySelectorAll('[data-devlist-mode]').forEach((b) =>
+      b.classList.toggle('appmgmt-toggle-btn--active', b.dataset.devlistMode === deviceListMode));
+  }
+
+  function initDeviceLists() {
+    document.addEventListener('click', (e) => {
+      const container = e.target.closest('.devlist');
+      if (!container) return;
+      const modeBtn = e.target.closest('[data-devlist-mode]');
+      const sortTh  = e.target.closest('[data-devlist-sort]');
+      const chip    = e.target.closest('[data-devchip-id]');
+      const logBtn  = e.target.closest('.mcapp-log-btn');
+      if (!modeBtn && !sortTh && !chip && !logBtn) return;
+      e.stopPropagation();
+      if (modeBtn) {
+        deviceListMode = modeBtn.dataset.devlistMode;
+        document.querySelectorAll('.devlist').forEach(redrawDeviceList);
+      } else if (sortTh) {
+        const st = deviceLists[container.dataset.devlistKey];
+        const k = sortTh.dataset.devlistSort;
+        st.sortDir = st.sortKey === k && st.sortDir === 'asc' ? 'desc' : 'asc';
+        st.sortKey = k;
+        redrawDeviceList(container);
+      } else if (logBtn) {
+        openMcAppLogsModal(logBtn.dataset.logApp, logBtn.dataset.logDevice, logBtn.dataset.logRule);
+      } else {
+        openDeviceDetailModal(chip.dataset.devchipId, chip.dataset.devchipName);
+      }
+    }, true); // capture: run before row/header click handlers in the host views
+    document.addEventListener('input', (e) => {
+      if (!e.target.classList.contains('devlist-search')) return;
+      const container = e.target.closest('.devlist');
+      deviceLists[container.dataset.devlistKey].term = e.target.value;
+      redrawDeviceList(container);
+    });
   }
 
   function buildMcAppIconCell(a) {
@@ -1651,7 +3160,7 @@
   function mcAppOriginLabel(a) {
     if (a._source === 'GooglePlayStore') return 'Google Play';
     if (a._source === 'AppleAppStore') return 'App Store';
-    return a.AppOriginType || '';
+    return platformLabel(a.AppOriginType);
   }
 
   function buildMcAppRows(a) {
@@ -1667,7 +3176,7 @@
         <td>${esc(a.AppVersion) || '<span class="cell-na">—</span>'}</td>
         <td>${esc(a.AppAuthor) || '<span class="cell-na">—</span>'}</td>
         <td>${esc(a.AppPackageId) || '<span class="cell-na">—</span>'}</td>
-        <td>${esc(mcAppOriginLabel(a)) || '<span class="cell-na">—</span>'}</td>
+        <td class="cell-nowrap">${esc(mcAppOriginLabel(a)) || '<span class="cell-na">—</span>'}</td>
         <td>${perms.length}</td>
         <td>${buildAppStatusBadge(id)}</td>
       </tr>`;
@@ -1759,7 +3268,7 @@
         <span class="cell-na">Not currently assigned to any group or device.</span>
         <div class="mcapp-applied-footer">
           Last checked ${esc(lastUpdatedText)}
-          <button type="button" class="btn-clear" data-applied-to-action="${esc(appId)}">Refresh</button>
+          <button type="button" class="btn-clear" data-applied-to-action="${esc(appId)}" data-applied-to-refresh>Refresh</button>
         </div>`;
     }
 
@@ -1772,12 +3281,12 @@
     const policyKeyOf = (p) => p.policyReferenceId || p.policyName || 'unknown';
     groups.forEach((g) => {
       const key = policyKeyOf(g);
-      if (!byPolicy.has(key)) byPolicy.set(key, { policyName: g.policyName, groups: [], devices: [] });
+      if (!byPolicy.has(key)) byPolicy.set(key, { policyName: g.policyName, policyReferenceId: g.policyReferenceId, groups: [], devices: [] });
       byPolicy.get(key).groups.push(g);
     });
     devices.forEach((d) => {
       const key = policyKeyOf(d);
-      if (!byPolicy.has(key)) byPolicy.set(key, { policyName: d.policyName, groups: [], devices: [] });
+      if (!byPolicy.has(key)) byPolicy.set(key, { policyName: d.policyName, policyReferenceId: d.policyReferenceId, groups: [], devices: [] });
       byPolicy.get(key).devices.push(d);
     });
 
@@ -1790,31 +3299,22 @@
       const stateKey = `${appId}::${policyKey}`;
       const isExpanded = mcAppliedToPolicyExpanded[stateKey] ?? singlePolicy;
 
+      const logApp = supportsLogs ? appPackageId : null;
       const groupBlocks = entry.groups.map((g) => {
-        const groupDevices = devicesForGroupPath(g.path)
-          .slice()
-          .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-        const deviceItems = groupDevices.length
-          ? `<ul class="mcapp-perm-list">${groupDevices.map((d) => `
-              <li>${esc(d.name)}
-                ${supportsLogs ? `<button type="button" class="mcapp-log-btn" data-log-app="${esc(appPackageId)}" data-log-device="${esc(d.id)}" data-log-rule="${esc(g.policyReferenceId)}">View logs</button>` : ''}
-              </li>`).join('')}</ul>`
-          : '<span class="cell-na">No matching devices currently online in our device list</span>';
+        const groupDevices = devicesForGroupPath(g.path);
         return `
           <div class="mcapp-group-block">
             <div class="mcapp-group-path">${esc(g.path)} <span class="cell-na">(${groupDevices.length} device${groupDevices.length === 1 ? '' : 's'})</span></div>
-            ${deviceItems}
+            ${buildDeviceList(`app::${stateKey}::${g.path}`,
+              groupDevices.map((d) => ({ id: d.id, name: d.name, logRule: g.policyReferenceId })), { logApp })}
           </div>`;
       }).join('');
 
-      const sortedDevices = entry.devices.slice().sort((a, b) => (a.deviceName || '').localeCompare(b.deviceName || '', undefined, { numeric: true }));
       const individualBlock = entry.devices.length
         ? `<div class="mcapp-group-block">
             <div class="mcapp-group-path">Individually assigned devices</div>
-            <ul class="mcapp-perm-list">${sortedDevices.map((d) => `
-              <li>${esc(d.deviceName)} <span class="cell-na">(${esc(d.parentPath)})</span>
-                ${supportsLogs ? `<button type="button" class="mcapp-log-btn" data-log-app="${esc(appPackageId)}" data-log-device="${esc(d.deviceId)}" data-log-rule="${esc(d.policyReferenceId)}">View logs</button>` : ''}
-              </li>`).join('')}</ul>
+            ${buildDeviceList(`app::${stateKey}::individual`,
+              entry.devices.map((d) => ({ id: d.deviceId, name: d.deviceName, parentPath: d.parentPath, logRule: d.policyReferenceId })), { logApp })}
           </div>`
         : '';
 
@@ -1824,6 +3324,7 @@
             <span class="applied-to-chevron">${isExpanded ? '▾' : '▸'}</span>
             <strong>${esc(entry.policyName)}</strong>
             <span class="cell-na">(${entry.groups.length} group${entry.groups.length === 1 ? '' : 's'}, ${entry.devices.length} individual device${entry.devices.length === 1 ? '' : 's'}, ${totalDevices} total)</span>
+            ${entry.policyReferenceId ? `<button type="button" class="btn btn--sm open-policy-btn" style="margin-left:auto;" data-policy-ref="${esc(entry.policyReferenceId)}" data-policy-name="${esc(entry.policyName)}" data-policy-family="${mcAppPolicyFamily(appId)}">Open Policy &rarr;</button>` : ''}
           </div>
           ${isExpanded ? `<div style="margin-top:8px;">${groupBlocks}${individualBlock}</div>` : ''}
         </div>`;
@@ -1834,7 +3335,7 @@
       ${policyBlocks}
       <div class="mcapp-applied-footer">
         Last checked ${esc(lastUpdatedText)} · auto-refreshes every 15 min
-        <button type="button" class="btn-clear" data-applied-to-action="${esc(appId)}">Refresh</button>
+        <button type="button" class="btn-clear" data-applied-to-action="${esc(appId)}" data-applied-to-refresh>Refresh</button>
       </div>`;
   }
 
@@ -2016,7 +3517,7 @@
       const res  = await fetch(`/api/mc/apps/policies/${encodeURIComponent(policyReferenceId)}/logs?${params.toString()}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-      renderPolicyLogs(data.logs || []);
+      renderPolicyLogs(e.body, data.logs || []);
     } catch (err) {
       e.body.innerHTML = '';
       e.errorEl.textContent = err.message;
@@ -2024,8 +3525,8 @@
     }
   }
 
-  function renderPolicyLogs(logs) {
-    const body = policyLogsModal.el.body;
+  // Shared by the policy-log modal (By App) and the inline log on the policy detail page (By Policy).
+  function renderPolicyLogs(body, logs) {
     if (!logs.length) {
       body.innerHTML = '<div class="cell-na" style="padding:16px 0;">No log entries found for this range.</div>';
       return;
@@ -2050,20 +3551,7 @@
   function downloadCsv(filename, rows) {
     if (!rows.length) return;
     const headers = Object.keys(rows[0]);
-    const escCsv = (v) => {
-      const s = v === null || v === undefined ? '' : String(v);
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
-    const lines = [headers.join(','), ...rows.map((r) => headers.map((h) => escCsv(r[h])).join(','))];
-    const blob = new Blob([lines.join('\r\n')], { type: 'text/csv' });
-    const url  = URL.createObjectURL(blob);
-    const a    = document.createElement('a');
-    a.href = url;
-    a.download = filename.replace(/[^a-z0-9-_. ]+/gi, '_');
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    downloadCsvData(filename.replace(/[^a-z0-9-_. ]+/gi, '_'), headers, rows.map((r) => headers.map((h) => r[h])));
   }
 
   // ─── Configuration Viewer modal ──────────────────────────────────────────────
@@ -2145,70 +3633,1093 @@
     deviceCompareModal.el.backdrop.classList.add('hidden');
   }
 
-  async function openDeviceCompareModal(idA, idB) {
+  // Compares the first device (the reference) with the others. Up to four
+  // devices are shown side by side; more than that (a whole group) is shown as
+  // the reference against what most of the others have, so the odd one out
+  // stands out. Everything is read-only.
+  const CMP_COLUMN_LIMIT = 4;
+  const CMP_CONCURRENCY  = 6;             // MobiControl requests in flight at once
+  const CMP_CACHE_MS     = 5 * 60 * 1000;
+  const CMP_NONE         = '—';
+  const CMP_UNAVAILABLE  = 'Unavailable';
+  const cmpDeviceCache   = new Map();     // device id  → { at, data }
+  const cmpGroupCache    = new Map();     // group path → { at, settings }
+  const cmp = { ids: [], context: '', diffOnly: true, open: new Set(), sections: [], runId: 0, wired: false };
+
+  async function cmpFetchJson(url) {
+    const res  = await fetch(url);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+  }
+
+  // One device's profiles, app policies and detail. A part that fails to load
+  // comes back null and shows as "Unavailable" rather than failing the lot.
+  async function cmpLoadDevice(id) {
+    const hit = cmpDeviceCache.get(id);
+    if (hit && Date.now() - hit.at < CMP_CACHE_MS) return hit.data;
+    const base = `/api/mc/devices/${encodeURIComponent(id)}`;
+    const [profiles, policies, detail] = await Promise.allSettled([
+      cmpFetchJson(`${base}/profiles`),
+      cmpFetchJson(`${base}/appPolicies`),
+      cmpFetchJson(`${base}/detail`),
+    ]);
+    const data = {
+      profiles:    profiles.status === 'fulfilled' ? (profiles.value.profiles || []) : null,
+      appPolicies: policies.status === 'fulfilled' ? (policies.value.appPolicies || []) : null,
+      detail:      detail.status === 'fulfilled' ? (detail.value.detail || {}) : null,
+      attributes:  detail.status === 'fulfilled' ? (detail.value.customAttributes || []) : null,
+    };
+    if (data.profiles && data.appPolicies && data.detail) cmpDeviceCache.set(id, { at: Date.now(), data });
+    return data;
+  }
+
+  async function cmpLoadGroupSettings(path) {
+    const hit = cmpGroupCache.get(path);
+    if (hit && Date.now() - hit.at < CMP_CACHE_MS) return hit.settings;
+    let settings = null;
+    try {
+      settings = (await cmpFetchJson(`/api/mc/devicegroups/advanced-config?path=${encodeURIComponent(path)}`)).GroupSettings || [];
+      cmpGroupCache.set(path, { at: Date.now(), settings });
+    } catch (_) { /* shown as Unavailable */ }
+    return settings;
+  }
+
+  // Runs fn over items with at most `limit` running at once.
+  async function cmpEachLimited(items, limit, fn) {
+    let next = 0;
+    const worker = async () => { while (next < items.length) { const i = next++; await fn(items[i], i); } };
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  }
+
+  function cmpDevice(id) {
+    return mc.devices.find((d) => d.id === id) || { id, name: id };
+  }
+
+  // ids[0] is the reference device. `context` is a short phrase for the title,
+  // e.g. "its group (Picking)".
+  async function openDeviceCompare(ids, context) {
     const e = deviceCompareModal.el;
-    const deviceA = mc.devices.find((d) => d.id === idA);
-    const deviceB = mc.devices.find((d) => d.id === idB);
-    e.title.textContent = `Compare Devices — ${deviceA ? deviceA.name : idA} vs ${deviceB ? deviceB.name : idB}`;
+    if (!cmp.wired) { wireDeviceCompare(); cmp.wired = true; }
+    cmp.ids      = [...ids];
+    cmp.context  = context || '';
+    cmp.diffOnly = true;
+    cmp.open     = null; // decided after loading: sections with differences open
+    const runId  = ++cmp.runId;
+
+    e.title.textContent = cmpTitle();
     e.errorEl.classList.add('hidden');
-    e.body.innerHTML = '<div class="cell-na" style="padding:16px 0;">Loading profile comparison&hellip;</div>';
     e.backdrop.classList.remove('hidden');
+    const progress = (done) => {
+      e.body.innerHTML = `<div class="cell-na" style="padding:16px 0;">Loading device ${Math.min(done + 1, ids.length)} of ${ids.length}&hellip;</div>`;
+    };
+    progress(0);
 
     try {
-      const [resA, resB] = await Promise.all([
-        fetch(`/api/mc/devices/${encodeURIComponent(idA)}/profiles`),
-        fetch(`/api/mc/devices/${encodeURIComponent(idB)}/profiles`),
-      ]);
-      const dataA = await resA.json();
-      const dataB = await resB.json();
-      if (!resA.ok) throw new Error(dataA.error || `Request failed (${resA.status})`);
-      if (!resB.ok) throw new Error(dataB.error || `Request failed (${resB.status})`);
+      const dataById = new Map();
+      let done = 0;
+      await cmpEachLimited(cmp.ids, CMP_CONCURRENCY, async (id) => {
+        dataById.set(id, await cmpLoadDevice(id));
+        done++;
+        if (runId === cmp.runId) progress(done);
+      });
 
-      renderDeviceCompare(deviceA, deviceB, dataA.profiles || [], dataB.profiles || []);
+      // Group settings only matter when the devices sit in different groups.
+      const paths = [...new Set(cmp.ids.map((id) => cmpDevice(id).groupPath).filter(Boolean))];
+      const settingsByPath = new Map();
+      if (paths.length > 1) {
+        await cmpEachLimited(paths, CMP_CONCURRENCY, async (p) => { settingsByPath.set(p, await cmpLoadGroupSettings(p)); });
+      }
+      if (runId !== cmp.runId) return; // a newer comparison was opened meanwhile
+
+      cmp.dataById       = dataById;
+      cmp.settingsByPath = settingsByPath;
+      cmp.sections       = buildCompareSections();
+      cmp.open           = new Set(cmp.sections.filter((s) => s.diffCount).map((s) => s.key));
+      renderDeviceCompare();
     } catch (err) {
+      if (runId !== cmp.runId) return;
       e.body.innerHTML = '';
       e.errorEl.textContent = err.message;
       e.errorEl.classList.remove('hidden');
     }
   }
 
-  function renderDeviceCompare(deviceA, deviceB, profilesA, profilesB) {
-    const e = deviceCompareModal.el;
-    const byNameA = new Map(profilesA.map((p) => [p.Name, p]));
-    const byNameB = new Map(profilesB.map((p) => [p.Name, p]));
-    const allNames = [...new Set([...byNameA.keys(), ...byNameB.keys()])].sort();
+  function cmpTitle() {
+    const ref    = cmpDevice(cmp.ids[0]);
+    const others = cmp.ids.length - 1;
+    if (cmp.context) return `Compare — ${ref.name} vs ${cmp.context}`;
+    return others === 1
+      ? `Compare — ${ref.name} vs ${cmpDevice(cmp.ids[1]).name}`
+      : `Compare — ${ref.name} vs ${others} other devices`;
+  }
 
-    const rows = allNames.map((name) => {
-      const pA = byNameA.get(name);
-      const pB = byNameB.get(name);
-      const statusA = pA ? pA.Status : 'Not present';
-      const statusB = pB ? pB.Status : 'Not present';
-      const isDiff = statusA !== statusB;
+  // "FactoryResetProtectionSection" → "Factory Reset Protection"
+  function cmpConfigName(c) {
+    const raw = (c.DeviceConfigurationType && c.DeviceConfigurationType.ConfigurationType && c.DeviceConfigurationType.ConfigurationType.Name) || c.Name || 'Configuration';
+    return raw.replace(/Section$/, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+  }
+
+  // What is inside a profile on one device: label → status. Repeated labels get a number.
+  function cmpProfileParts(p) {
+    const parts = new Map();
+    const add = (label, value) => {
+      let key = label;
+      for (let n = 2; parts.has(key); n++) key = `${label} (${n})`;
+      parts.set(key, value);
+    };
+    (p.Configurations || []).forEach((c) => add(cmpConfigName(c), c.Status || CMP_NONE));
+    (p.Packages || []).forEach((pkg) => add(`Package: ${pkg.Name}`, `${pkg.Status || CMP_NONE}${pkg.Version ? ` · ${pkg.Version}` : ''}`));
+    return parts;
+  }
+
+  // Every section is a list of items; every item has one value per device. A
+  // row counts as a difference when the devices don't all show the same value.
+  function buildCompareSections() {
+    const devs  = cmp.ids.map(cmpDevice);
+    const data  = (d) => cmp.dataById.get(d.id) || {};
+    const clean = (v) => (v === null || v === undefined || v === '' ? CMP_NONE : String(v));
+    const yesNo = (v) => (v === true ? 'Yes' : v === false ? 'No' : CMP_NONE);
+    const item  = (label, fn, indent) => ({ label, indent: !!indent, values: Object.fromEntries(devs.map((d) => [d.id, clean(fn(d))])) });
+    const fromDetail = (fn) => (d) => (data(d).detail ? fn(data(d).detail) : CMP_UNAVAILABLE);
+    const sections = [];
+
+    // Things that change by the minute (battery, last check-in, IP) are left out.
+    sections.push({ key: 'basics', label: 'Device basics', items: [
+      item('Model',           (d) => d.model),
+      item('OS version',      (d) => d.osVersion),
+      item('Firmware build',  (d) => d.firmware),
+      item('Security patch',  fromDetail((x) => x.BuildSecurityPatch)),
+      item('MX version',      fromDetail((x) => x.MXVersion)),
+      item('Agent version',   (d) => d.agentVersion),
+      item('Group',           (d) => d.group),
+      item('Compliance',      (d) => d.compliance),
+      item('Encrypted',       fromDetail((x) => yesNo(x.IsEncrypted))),
+      item('Passcode set',    fromDetail((x) => yesNo(x.PasscodeEnabled))),
+      item('Time zone',       fromDetail((x) => x.TimeZone)),
+      item('Language',        fromDetail((x) => x.Language)),
+      item('Management mode', fromDetail((x) => x.Kind)),
+    ] });
+
+    // Profiles, each followed by the configurations and packages inside it.
+    const profMaps = new Map(devs.map((d) => [d.id, data(d).profiles ? new Map(data(d).profiles.map((p) => [p.Name, p])) : null]));
+    const profItems = [];
+    [...new Set(devs.flatMap((d) => (profMaps.get(d.id) ? [...profMaps.get(d.id).keys()] : [])))].sort().forEach((name) => {
+      const profOf = (d) => (profMaps.get(d.id) ? profMaps.get(d.id).get(name) : undefined);
+      profItems.push(item(name, (d) => {
+        if (!profMaps.get(d.id)) return CMP_UNAVAILABLE;
+        const p = profOf(d);
+        return p ? `${p.Status} · v${p.VersionNumber}` : 'Not present';
+      }));
+      const partsOf = new Map(devs.map((d) => [d.id, profOf(d) ? cmpProfileParts(profOf(d)) : null]));
+      [...new Set(devs.flatMap((d) => (partsOf.get(d.id) ? [...partsOf.get(d.id).keys()] : [])))].forEach((part) => {
+        profItems.push(item(part, (d) => {
+          if (!profMaps.get(d.id)) return CMP_UNAVAILABLE;
+          const parts = partsOf.get(d.id);
+          return parts ? (parts.has(part) ? parts.get(part) : 'Not present') : 'Not present';
+        }, true));
+      });
+    });
+    sections.push({ key: 'profiles', label: 'Profiles', items: profItems });
+
+    const polMaps = new Map(devs.map((d) => [d.id, data(d).appPolicies ? new Map(data(d).appPolicies.map((p) => [p.Name, p])) : null]));
+    sections.push({ key: 'policies', label: 'App policies', items:
+      [...new Set(devs.flatMap((d) => (polMaps.get(d.id) ? [...polMaps.get(d.id).keys()] : [])))].sort().map((name) => item(name, (d) => {
+        if (!polMaps.get(d.id)) return CMP_UNAVAILABLE;
+        const p = polMaps.get(d.id).get(name);
+        return p ? (p.Status || 'Assigned') : 'Not present';
+      })) });
+
+    const attrMaps = new Map(devs.map((d) => [d.id, data(d).attributes ? new Map(data(d).attributes.map((a) => [a.Name, a.Value])) : null]));
+    sections.push({ key: 'attributes', label: 'Custom attributes', items:
+      [...new Set(devs.flatMap((d) => (attrMaps.get(d.id) ? [...attrMaps.get(d.id).keys()] : [])))].sort().map((name) => item(name, (d) => {
+        if (!attrMaps.get(d.id)) return CMP_UNAVAILABLE;
+        return attrMaps.get(d.id).get(name);
+      })) });
+
+    // MobiControl only says where each group setting comes from, not its value.
+    if (cmp.settingsByPath.size > 1) {
+      const setMaps = new Map(devs.map((d) => {
+        const groups = cmp.settingsByPath.get(d.groupPath);
+        if (!groups) return [d.id, null];
+        const mine = groups.filter((g) => mcPlatformKey({ platform: g.TargetFamily }) === mcPlatformKey(d));
+        return [d.id, new Map(mine.flatMap((g) => g.GroupAdvancedSettings || []).map((s) => [s.SettingName, s]))];
+      }));
+      sections.push({ key: 'groupsettings', label: 'Group advanced settings', items:
+        [...new Set(devs.flatMap((d) => (setMaps.get(d.id) ? [...setMaps.get(d.id).keys()] : [])))].sort().map((name) => item(name, (d) => {
+          if (!setMaps.get(d.id)) return CMP_UNAVAILABLE;
+          const s = setMaps.get(d.id).get(name);
+          if (!s) return 'Not present';
+          return s.IsInherited ? `Inherited from ${s.InheritsFrom || 'parent'}` : 'Set on this group';
+        })) });
+    }
+
+    sections.push({ key: 'tags', label: 'Dashboard tags', items:
+      mc.tagCatalog.filter((t) => devs.some((d) => (d.tags || []).includes(t.key)))
+        .map((t) => item(t.label, (d) => ((d.tags || []).includes(t.key) ? 'Applied' : CMP_NONE))) });
+
+    const refId = cmp.ids[0];
+    sections.forEach((s) => {
+      // Rows that are blank on every device say nothing.
+      s.items = s.items.filter((it) => Object.values(it.values).some((v) => v !== CMP_NONE));
+      s.items.forEach((it) => {
+        const others = cmp.ids.slice(1).map((id) => it.values[id]);
+        const counts = new Map();
+        others.forEach((v) => counts.set(v, (counts.get(v) || 0) + 1));
+        it.typical      = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+        it.typicalCount = counts.get(it.typical);
+        it.diff         = new Set(Object.values(it.values)).size > 1;
+        it.refOut       = it.values[refId] !== it.typical; // the reference is the one out of step
+      });
+      s.diffCount = s.items.filter((it) => it.diff).length;
+    });
+    return sections.filter((s) => s.items.length);
+  }
+
+  // The rows to show for a section. A profile's parts stay with their profile:
+  // the profile row is kept whenever one of its parts differs.
+  function cmpVisibleItems(section) {
+    if (!cmp.diffOnly) return section.items;
+    return section.items.filter((it, i) => {
+      if (it.diff) return true;
+      if (it.indent) return false;
+      for (let j = i + 1; j < section.items.length && section.items[j].indent; j++) if (section.items[j].diff) return true;
+      return false;
+    });
+  }
+
+  function renderDeviceCompare() {
+    const e       = deviceCompareModal.el;
+    const devs    = cmp.ids.map(cmpDevice);
+    const ref     = devs[0];
+    const columns = devs.length <= CMP_COLUMN_LIMIT;
+    const total   = cmp.sections.reduce((n, s) => n + s.diffCount, 0);
+    const withDiff = cmp.sections.filter((s) => s.diffCount).length;
+    e.title.textContent = cmpTitle();
+
+    const head = columns
+      ? `<th>Item</th>${devs.map((d, i) => `<th class="compare-col-header">${esc(d.name)}${i === 0 && devs.length > 2 ? '<span class="cmp-ref">reference</span>' : ''}</th>`).join('')}`
+      : `<th>Item</th><th class="compare-col-header">${esc(ref.name)}<span class="cmp-ref">reference</span></th><th>Most of the others</th><th>Devices that differ from most</th>`;
+
+    const rowHtml = (it) => {
+      const refVal = it.values[ref.id];
+      const cls    = `${it.diff ? (it.refOut ? 'cmp-row--out' : 'cmp-row--diff') : ''}${it.indent ? ' cmp-child' : ''}`;
+      const cell   = (v, flag) => `<td${flag ? ' class="cmp-cell--diff"' : ''}>${v === CMP_NONE || v === 'Not present' || v === CMP_UNAVAILABLE ? `<span class="cell-na">${esc(v)}</span>` : esc(v)}</td>`;
+      if (columns) {
+        return `<tr class="${cls}"><td>${esc(it.label)}</td>${devs.map((d, i) => cell(it.values[d.id], i > 0 && it.values[d.id] !== refVal)).join('')}</tr>`;
+      }
+      const outliers = devs.slice(1).filter((d) => it.values[d.id] !== it.typical);
+      const names    = outliers.map((d) => `${d.name} (${it.values[d.id]})`);
+      const shown    = names.slice(0, 3).join(', ') + (names.length > 3 ? `, +${names.length - 3} more` : '');
+      return `<tr class="${cls}"><td>${esc(it.label)}</td>${cell(refVal, it.refOut)}` +
+        `<td>${esc(it.typical)} <span class="cmp-note">${it.typicalCount} of ${devs.length - 1}</span></td>` +
+        `<td title="${esc(names.join('\n'))}">${names.length ? esc(shown) : '<span class="cell-na">None</span>'}</td></tr>`;
+    };
+
+    const sectionsHtml = cmp.sections.map((s) => {
+      const items = cmpVisibleItems(s);
+      const open  = cmp.open.has(s.key);
       return `
-        <tr class="${isDiff ? 'compare-row--diff' : ''}">
-          <td>${esc(name)}</td>
-          <td>${pA ? esc(statusA) : '<span class="cell-na">Not present</span>'}</td>
-          <td>${pB ? esc(statusB) : '<span class="cell-na">Not present</span>'}</td>
-        </tr>`;
+        <div class="cmp-section${open ? ' is-open' : ''}" data-cmp-section="${s.key}">
+          <button type="button" class="cmp-head" aria-expanded="${open}">
+            <span class="cmp-head-label">${esc(s.label)}</span>
+            <span class="cmp-count${s.diffCount ? '' : ' cmp-count--same'}">${s.diffCount ? `${s.diffCount} difference${s.diffCount === 1 ? '' : 's'}` : 'Same'}</span>
+            <span class="tab-chevron">▾</span>
+          </button>
+          <div class="cmp-body">
+            ${items.length
+              ? `<table class="printer-table cmp-table"><thead><tr>${head}</tr></thead><tbody>${items.map(rowHtml).join('')}</tbody></table>`
+              : '<div class="cmp-empty">No differences in this section.</div>'}
+          </div>
+        </div>`;
     }).join('');
 
-    const diffCount = allNames.filter((name) => (byNameA.get(name) ? byNameA.get(name).Status : 'Not present') !== (byNameB.get(name) ? byNameB.get(name).Status : 'Not present')).length;
+    const refPicker = devs.length > 2
+      ? `<label class="cmp-toggle">Reference
+           <select id="cmp-ref-select" class="filter-select">${devs.map((d) => `<option value="${esc(d.id)}"${d.id === ref.id ? ' selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
+         </label>`
+      : '';
 
     e.body.innerHTML = `
-      <p class="cell-na">${diffCount ? `${diffCount} profile${diffCount === 1 ? '' : 's'} differ between these devices — highlighted below.` : 'No differences found — both devices have identical profile status.'}</p>
-      <table class="printer-table">
-        <thead>
-          <tr>
-            <th>Profile</th>
-            <th class="compare-col-header">${esc(deviceA ? deviceA.name : 'Device A')}</th>
-            <th class="compare-col-header">${esc(deviceB ? deviceB.name : 'Device B')}</th>
-          </tr>
-        </thead>
-        <tbody>${rows || '<tr><td colspan="3"><span class="cell-na">No profiles found on either device</span></td></tr>'}</tbody>
-      </table>`;
+      <div class="cmp-toolbar">
+        <span class="cmp-summary">${total
+          ? `${total} difference${total === 1 ? '' : 's'} across ${withDiff} section${withDiff === 1 ? '' : 's'}`
+          : 'No differences found'}</span>
+        <span class="cmp-note">${devs.length} devices compared</span>
+        <span class="cmp-spacer"></span>
+        ${refPicker}
+        <label class="cmp-toggle"><input type="checkbox" id="cmp-diff-only"${cmp.diffOnly ? ' checked' : ''}> Differences only</label>
+        <button type="button" class="btn btn--sm" id="cmp-copy-btn">Copy summary</button>
+        <button type="button" class="btn btn--sm" id="cmp-csv-btn">Export CSV</button>
+      </div>
+      ${sectionsHtml}`;
+  }
+
+  // Plain text for pasting into a ticket: the differences only.
+  function cmpSummaryText() {
+    const devs    = cmp.ids.map(cmpDevice);
+    const ref     = devs[0];
+    const columns = devs.length <= CMP_COLUMN_LIMIT;
+    const total   = cmp.sections.reduce((n, s) => n + s.diffCount, 0);
+    const lines   = [`Device comparison: ${cmpTitle().replace(/^Compare — /, '')}`, `${total} difference${total === 1 ? '' : 's'}`];
+    cmp.sections.filter((s) => s.diffCount).forEach((s) => {
+      lines.push('', `[${s.label}]`);
+      s.items.filter((it) => it.diff).forEach((it) => {
+        if (columns) {
+          lines.push(`- ${it.label}: ${devs.map((d) => `${d.name} = ${it.values[d.id]}`).join('; ')}`);
+        } else {
+          const outliers = devs.slice(1).filter((d) => it.values[d.id] !== it.typical).map((d) => `${d.name} (${it.values[d.id]})`);
+          lines.push(`- ${it.label}: ${ref.name} = ${it.values[ref.id]}; most others = ${it.typical} (${it.typicalCount} of ${devs.length - 1})` +
+            (outliers.length ? `; differ: ${outliers.join(', ')}` : ''));
+        }
+      });
+    });
+    return lines.join('\n');
+  }
+
+  function wireDeviceCompare() {
+    const body = deviceCompareModal.el.body;
+    body.addEventListener('click', async (ev) => {
+      const head = ev.target.closest('.cmp-head');
+      if (head) {
+        const sec = head.closest('.cmp-section');
+        const key = sec.dataset.cmpSection;
+        if (cmp.open.has(key)) cmp.open.delete(key); else cmp.open.add(key);
+        sec.classList.toggle('is-open', cmp.open.has(key));
+        head.setAttribute('aria-expanded', cmp.open.has(key));
+        return;
+      }
+      if (ev.target.id === 'cmp-csv-btn') {
+        // One column per device, whichever layout is on screen.
+        const devs = cmp.ids.map(cmpDevice);
+        const rows = cmp.sections.flatMap((s) => cmpVisibleItems(s).map((it) =>
+          [s.label, it.label, it.diff ? 'Yes' : 'No', ...devs.map((d) => it.values[d.id])]));
+        const parts = [devs[0].name, devs.length === 2 ? devs[1].name : `${devs.length} devices`, cmp.diffOnly ? 'differences' : ''];
+        downloadCsvData(exportFileName('device-compare', parts), ['Section', 'Item', 'Differs', ...devs.map((d) => d.name)], rows);
+        return;
+      }
+      if (ev.target.id === 'cmp-copy-btn') {
+        const btn = ev.target;
+        try {
+          await navigator.clipboard.writeText(cmpSummaryText());
+          btn.textContent = 'Copied';
+        } catch (_) {
+          btn.textContent = 'Copy failed';
+        }
+        setTimeout(() => { btn.textContent = 'Copy summary'; }, 1500);
+      }
+    });
+    body.addEventListener('change', (ev) => {
+      if (ev.target.id === 'cmp-diff-only') {
+        cmp.diffOnly = ev.target.checked;
+        renderDeviceCompare();
+      }
+      if (ev.target.id === 'cmp-ref-select') {
+        // Same devices, a different one as the yardstick. Nothing is fetched again.
+        const id = ev.target.value;
+        cmp.ids = [id, ...cmp.ids.filter((x) => x !== id)];
+        cmp.sections = buildCompareSections();
+        renderDeviceCompare();
+      }
+    });
+  }
+
+  // ─── Device Detail modal ─────────────────────────────────────────────────────
+  // Standalone popup for jumping into a single device's full detail from
+  // anywhere in the app that lists a device by name (e.g. a device tag in
+  // Profile & Policy Coverage), without needing the MobiControl tab open.
+  // Reuses mc.detailCache/mc.notesCache so it never re-fetches data the MC
+  // tab already has, and vice versa.
+  const deviceDetailModal = { deviceId: null, deviceName: null, el: {} };
+
+  function initDeviceDetailModal() {
+    const e = deviceDetailModal.el;
+    e.backdrop = document.getElementById('device-detail-modal-backdrop');
+    e.title    = document.getElementById('device-detail-modal-title');
+    e.errorEl  = document.getElementById('device-detail-modal-error');
+    e.body     = document.getElementById('device-detail-modal-body');
+    e.closeBtn = document.getElementById('device-detail-modal-close');
+
+    e.closeBtn.addEventListener('click', closeDeviceDetailModal);
+    e.backdrop.addEventListener('click', (ev) => { if (ev.target === e.backdrop) closeDeviceDetailModal(); });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && !e.backdrop.classList.contains('hidden')) closeDeviceDetailModal();
+    });
+  }
+
+  function closeDeviceDetailModal() {
+    deviceDetailModal.el.backdrop.classList.add('hidden');
+    deviceDetailModal.deviceId = null;
+  }
+
+  function openDeviceDetailModal(deviceId, deviceName) {
+    const e = deviceDetailModal.el;
+    deviceDetailModal.deviceId = deviceId;
+    deviceDetailModal.deviceName = deviceName;
+    e.title.textContent = deviceName || deviceId;
+    e.errorEl.classList.add('hidden');
+    e.backdrop.classList.remove('hidden');
+    if (!mc.detailCache[deviceId]) {
+      mc.detailCache[deviceId] = { status: 'loading' };
+      fetchMcDeviceDetail(deviceId);
+    }
+    if (!mc.notesCache[deviceId]) {
+      mc.notesCache[deviceId] = { status: 'loading' };
+      fetchMcDeviceNotes(deviceId);
+    }
+    if (!mc.tagsCache[deviceId]) {
+      mc.tagsCache[deviceId] = { status: 'loading' };
+      fetchMcDeviceTags(deviceId);
+    }
+    renderDeviceDetailModalBody();
+  }
+
+  function renderDeviceDetailModalBody() {
+    const e = deviceDetailModal.el;
+    const { deviceId, deviceName } = deviceDetailModal;
+    if (!deviceId) return;
+    const entry = mc.detailCache[deviceId] || { status: 'loading' };
+    let inner;
+    if (entry.status === 'loading') {
+      inner = `<span class="cell-na">Loading device detail&hellip;</span>${buildMcTagsSection(deviceId, deviceName)}${buildMcNotesSection(deviceId, deviceName)}`;
+    } else if (entry.status === 'error') {
+      inner = `<span class="cell-na">Failed to load detail: ${esc(entry.error)}</span>${buildMcTagsSection(deviceId, deviceName)}${buildMcNotesSection(deviceId, deviceName)}`;
+    } else {
+      inner = buildDeviceDetailContent(deviceId, deviceName, entry.data);
+    }
+    e.body.innerHTML = inner;
+    const addBtn = e.body.querySelector('.device-note-add-btn');
+    if (addBtn) {
+      addBtn.addEventListener('click', () => {
+        const textarea = e.body.querySelector('.device-note-input');
+        submitMcDeviceNote(deviceId, deviceName, textarea.value, addBtn);
+      });
+    }
+    wireMcTagsControls(e.body, deviceId, deviceName);
   }
 
   // ─── MobiControl Profiles tab ────────────────────────────────────────────────
+
+  // ─── Zebra Updates tab ───────────────────────────────────────────────────────
+
+  const zebraTab = {
+    loaded: false,
+    lastUpdatedText: '',
+    state: null,
+    fleet: null,
+    latest: null,
+    openBuild: null,
+    cmpFrom: '',
+    cmpTo: '',
+  };
+
+  function zuEl(id) { return document.getElementById(id); }
+
+  function zuShowError(msg) {
+    zuEl('zu-error-message').textContent = msg;
+    zuEl('zu-error-banner').classList.remove('hidden');
+  }
+
+  async function zuApi(url, options) {
+    const res = await fetch(url, options);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+  }
+
+  function zuJson(method, body) {
+    return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) };
+  }
+
+  function zuVsBadge(vs) {
+    if (vs === null || vs === undefined) return '<span class="cell-na">—</span>';
+    if (vs === 0) return '<span class="badge badge--online">On target</span>';
+    if (vs < 0) return '<span class="badge badge--offline">Behind</span>';
+    return '<span class="badge badge--zu-newer">Newer</span>';
+  }
+
+  function zuShortBuild(build) {
+    return String(build || '').replace(/-STD-[A-Z]{3}-\d{2}$/, '');
+  }
+
+  function initZebraUpdates() {
+    zuEl('zu-dev-toggle').addEventListener('click', () => { zuDev.showAll = !zuDev.showAll; renderZebraDevices(); });
+    zuEl('zu-add-btn').addEventListener('click', addZebraRelease);
+    zuEl('zu-latest-refresh').addEventListener('click', async () => { await loadZebraLatest(true); await loadZebraState(); });
+    zuEl('zu-cmp-from').addEventListener('change', (e) => { zebraTab.cmpFrom = e.target.value; loadZebraCompare(); });
+    zuEl('zu-cmp-to').addEventListener('change', (e) => { zebraTab.cmpTo = e.target.value; loadZebraCompare(); });
+    ['zu-dev-search'].forEach((id) => zuEl(id).addEventListener('input', renderZebraDevices));
+    ['zu-dev-status', 'zu-dev-model', 'zu-dev-view'].forEach((id) => zuEl(id).addEventListener('change', renderZebraDevices));
+    zuEl('zu-dev-expand').addEventListener('click', () => {
+      const view = zuEl('zu-dev-view').value;
+      zuFilteredDevices().forEach((d) => zuDev.expanded.add(zuGroupKey(d, view)));
+      renderZebraDevices();
+    });
+    zuEl('zu-dev-collapse').addEventListener('click', () => { zuDev.expanded.clear(); renderZebraDevices(); });
+    zuEl('zu-dev-export').addEventListener('click', exportZebraDevices);
+    zuEl('zu-build-tiles').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-zu-tile]');
+      if (!btn) return;
+      const b = zebraTab.fleet.builds[Number(btn.dataset.zuTile)];
+      const f = zuDev.buildFilter;
+      zuDev.buildFilter = f && f.build === b.build && f.model === b.model ? null : { build: b.build, model: b.model };
+      renderZebraBuildTiles();
+      renderZebraDevices();
+    });
+    zuEl('zu-dev-body').addEventListener('click', (e) => {
+      const row = e.target.closest('tr[data-zu-group]');
+      if (!row) return;
+      const g = row.dataset.zuGroup;
+      if (zuDev.expanded.has(g)) zuDev.expanded.delete(g); else zuDev.expanded.add(g);
+      renderZebraDevices();
+    });
+    document.querySelectorAll('#tab-zebraupdates th[data-zu-sort]').forEach((th) => th.addEventListener('click', () => {
+      const key = th.dataset.zuSort;
+      zuDev.sortDir = zuDev.sortKey === key ? -zuDev.sortDir : (key === 'lastCheckIn' ? -1 : 1);
+      zuDev.sortKey = key;
+      renderZebraDevices();
+    }));
+    zuEl('zu-releases-body').addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-zu-action]');
+      if (!btn) return;
+      const build = btn.dataset.build;
+      if (btn.dataset.zuAction === 'details') {
+        zebraTab.openBuild = zebraTab.openBuild === build ? null : build;
+        renderZebraReleases();
+        renderZebraReleaseDetail();
+      } else if (btn.dataset.zuAction === 'refresh') {
+        btn.disabled = true;
+        btn.textContent = 'Reading…';
+        try { await zuApi(`/api/zebra/releases/${encodeURIComponent(build)}/refresh`, { method: 'POST' }); await loadZebraState(); }
+        catch (err) { zuShowError(err.message); btn.disabled = false; btn.textContent = 'Re-read notes'; }
+      } else if (btn.dataset.zuAction === 'compare') {
+        // Compare this release against the build most of the fleet is on.
+        zebraTab.cmpTo = zuShortBuild(build);
+        zebraTab.cmpFrom = zuCommonFleetBuild() || zebraTab.cmpFrom;
+        renderZebraCompareOptions();
+        await loadZebraCompare();
+        zuEl('zu-cmp-result').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else if (btn.dataset.zuAction === 'remove') {
+        if (btn.dataset.confirm !== 'yes') { btn.dataset.confirm = 'yes'; btn.textContent = 'Click again to remove'; return; }
+        try { await zuApi(`/api/zebra/releases/${encodeURIComponent(build)}`, { method: 'DELETE' }); await loadZebraState(); }
+        catch (err) { zuShowError(err.message); }
+      }
+    });
+  }
+
+  async function loadZebraUpdates() {
+    zebraTab.loaded = true;
+    zuEl('zu-error-banner').classList.add('hidden');
+    // In order: the fleet sets each model's target, the zebra.com check lists any new
+    // releases, then the release list and comparison are drawn from both.
+    await loadZebraFleet(false);
+    await loadZebraLatest(false);
+    await loadZebraState();
+  }
+
+  async function loadZebraState() {
+    try {
+      zebraTab.state = await zuApi('/api/zebra/state');
+      renderZebraSummary();
+      renderZebraReleases();
+      renderZebraReleaseDetail();
+      renderZebraConstraints();
+      renderZebraCompareOptions();
+      await loadZebraCompare();
+    } catch (err) {
+      zuShowError(err.message);
+    }
+  }
+
+  async function loadZebraFleet(force) {
+    zuEl('zu-build-tiles').innerHTML = '<span class="zu-hint">Loading builds&hellip;</span>';
+    try {
+      zebraTab.fleet = await zuApi('/api/zebra/fleet-builds' + (force ? '?refresh=1' : ''));
+      zebraTab.lastUpdatedText = new Date(zebraTab.fleet.lastUpdated).toLocaleTimeString();
+      if (activeTab === 'zebraupdates') elLastUpdated.textContent = zebraTab.lastUpdatedText;
+      const f = zuDev.buildFilter;
+      if (f && !zebraTab.fleet.builds.some((b) => b.build === f.build && b.model === f.model)) zuDev.buildFilter = null;
+      renderZebraBuildTiles();
+      const models = [...new Set(zebraTab.fleet.devices.map((d) => d.model))].sort();
+      const modelSel = zuEl('zu-dev-model');
+      const keep = modelSel.value;
+      modelSel.innerHTML = '<option value="">All models</option>' +
+        models.map((m) => `<option value="${esc(m)}"${m === keep ? ' selected' : ''}>${esc(m)}</option>`).join('');
+      renderZebraDevices();
+      renderZebraSummary();
+      if (force) { await loadZebraLatest(false); await loadZebraState(); }
+    } catch (err) {
+      zuEl('zu-build-tiles').innerHTML = '';
+      zuEl('zu-dev-body').innerHTML = `<tr class="table-placeholder"><td colspan="7">${esc(err.message)}</td></tr>`;
+      zuShowError(`Could not load Zebra devices from SOTI: ${err.message}`);
+    }
+  }
+
+  // Release dates are calendar days: show them like every other date ("Nov 18, 2026").
+  function zuDate(iso) {
+    return iso ? fmtWhen(String(iso).slice(0, 10)) : '';
+  }
+
+  // The build most guns are on (short form): the usual starting point for a comparison.
+  function zuCommonFleetBuild() {
+    const totals = new Map();
+    for (const b of (zebraTab.fleet ? zebraTab.fleet.builds : [])) {
+      const id = zuShortBuild(b.build);
+      if (id && b.vsTarget !== null) totals.set(id, (totals.get(id) || 0) + b.total);
+    }
+    return [...totals.entries()].sort((x, y) => y[1] - x[1]).map(([id]) => id)[0] || '';
+  }
+
+  // ── Latest from Zebra: read-only check of zebra.com's public download list ──
+  async function loadZebraLatest(force) {
+    const btn = zuEl('zu-latest-refresh');
+    btn.disabled = true;
+    if (force || !zebraTab.latest) {
+      zuEl('zu-latest-body').innerHTML = '<tr class="table-placeholder"><td colspan="7">Checking zebra.com and reading release notes&hellip;</td></tr>';
+    }
+    try {
+      zebraTab.latest = await zuApi('/api/zebra/latest' + (force ? '?refresh=1' : ''));
+      renderZebraLatest();
+      renderZebraSummary();
+    } catch (err) {
+      zuEl('zu-latest-body').innerHTML = `<tr class="table-placeholder"><td colspan="7">${esc(err.message)}</td></tr>`;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function renderZebraLatest() {
+    const data = zebraTab.latest;
+    const link = (url, text) => `<a class="cell-ip-link" href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>`;
+    zuEl('zu-latest-body').innerHTML = data.models.map((m) => {
+      let status;
+      if (!m.supported) status = '<span class="cell-na">No zebra.com lookup set up for this model</span>';
+      else if (!m.latest) status = '<span class="cell-na">No release found</span>';
+      else if (!m.target) status = '<span class="cell-na">Fleet build unknown</span>';
+      else if (!m.newer.length) status = '<span class="badge badge--online">On latest</span>';
+      else {
+        status = `<span class="badge badge--offline" title="${esc(m.newer.map((r) => r.build).join(', '))}">${m.newer.length} release${m.newer.length === 1 ? '' : 's'} behind</span>`;
+      }
+      const links = [
+        m.latest && m.latest.releaseNotesUrl ? link(m.latest.releaseNotesUrl, 'Release notes') : '',
+        m.pageUrl ? link(m.pageUrl, 'Zebra page') : '',
+      ].filter(Boolean).join(' · ');
+      return `
+        <tr>
+          <td class="cell-model">${esc(m.model)}</td>
+          <td>${m.devices}</td>
+          <td class="cell-firmware">${esc(zuShortBuild(m.target)) || '<span class="cell-na">unknown</span>'}</td>
+          <td class="cell-firmware">${m.latest ? esc(m.latest.build) : '<span class="cell-na">—</span>'}</td>
+          <td>${m.latest ? esc(zuDate(m.latest.releaseDate)) : '<span class="cell-na">—</span>'}</td>
+          <td>${status}</td>
+          <td>${links || '<span class="cell-na">—</span>'}</td>
+        </tr>`;
+    }).join('') || '<tr class="table-placeholder"><td colspan="7">No Zebra devices found.</td></tr>';
+
+    const parts = [data.checkedAt ? `Checked zebra.com ${new Date(data.checkedAt).toLocaleString()}.` : 'zebra.com has not been checked successfully yet.'];
+    for (const e of data.errors) parts.push(`${e.model}: lookup failed (${e.message}); showing the last result.`);
+    parts.push('View only: nothing is sent to devices from this tab.');
+    zuEl('zu-latest-status').textContent = parts.join(' ');
+  }
+
+  // ── Compare any two versions ──
+  function renderZebraCompareOptions() {
+    const st = zebraTab.state;
+    if (!st) return;
+    const targetModels = new Map();
+    for (const [model, build] of Object.entries((zebraTab.fleet && zebraTab.fleet.targets) || {})) {
+      const id = zuShortBuild(build);
+      targetModels.set(id, [...(targetModels.get(id) || []), model]);
+    }
+    const options = new Map(); // short build -> label, newest first
+    for (const r of st.releases) {
+      const id = zuShortBuild(r.build);
+      const notes = [zuDate(r.releaseDate), targetModels.has(id) ? `${targetModels.get(id).join(', ')} target` : ''].filter(Boolean);
+      options.set(id, notes.join(' · '));
+    }
+    for (const b of (zebraTab.fleet ? zebraTab.fleet.builds : [])) {
+      const id = zuShortBuild(b.build);
+      if (id && b.vsTarget !== null && !options.has(id)) options.set(id, 'in fleet, notes not listed');
+    }
+    const ids = [...options.keys()];
+    if (!options.has(zebraTab.cmpTo)) zebraTab.cmpTo = ids[0] || '';
+    if (!options.has(zebraTab.cmpFrom)) {
+      const common = zuCommonFleetBuild();
+      zebraTab.cmpFrom = options.has(common) ? common : (ids[ids.length - 1] || '');
+    }
+    const html = (selected) => ids.map((id) =>
+      `<option value="${esc(id)}"${id === selected ? ' selected' : ''}>${esc(id)}${options.get(id) ? ` (${esc(options.get(id))})` : ''}</option>`).join('');
+    zuEl('zu-cmp-from').innerHTML = html(zebraTab.cmpFrom);
+    zuEl('zu-cmp-to').innerHTML = html(zebraTab.cmpTo);
+  }
+
+  function zuUpdateBody(s, matchedItems) {
+    return `
+        <p class="zu-hint">${esc(s.summary)}</p>
+        ${zuList('Resolved issues (what this update fixes)', s.resolvedIssues, matchedItems)}
+        ${zuList('New features', s.newFeatures, matchedItems)}
+        ${zuList('Usage notes', s.usageNotes)}
+        ${!s.resolvedIssues.length && !s.newFeatures.length ? '<p class="zu-hint">No bug fixes or features listed: security patches only.</p>' : ''}`;
+  }
+
+  async function loadZebraCompare() {
+    const box = zuEl('zu-cmp-result');
+    const { cmpFrom, cmpTo } = zebraTab;
+    if (!cmpFrom || !cmpTo) { box.innerHTML = '<p class="zu-hint">No versions to compare yet.</p>'; return; }
+    let c;
+    try {
+      c = await zuApi(`/api/zebra/compare?from=${encodeURIComponent(cmpFrom)}&to=${encodeURIComponent(cmpTo)}`);
+    } catch (err) {
+      box.innerHTML = `<p class="zu-hint">${esc(err.message)}</p>`;
+      return;
+    }
+    // Ignore a reply that arrives after the selection changed again.
+    if (cmpFrom !== zebraTab.cmpFrom || cmpTo !== zebraTab.cmpTo) return;
+    if (c.same) { box.innerHTML = '<p class="zu-hint">Pick two different versions to see what changed between them.</p>'; return; }
+
+    const sideText = (s) => [esc(s.build), s.releaseDate ? `released ${esc(zuDate(s.releaseDate))}` : '',
+      s.securityBulletin ? `security bulletin ${esc(s.securityBulletin)}` : ''].filter(Boolean).join(' · ');
+    const matched = new Set(c.matches.map((m) => m.item));
+    const issueNames = [...new Set(c.matches.map((m) => m.issueTitle))];
+    const fixes = c.updates.reduce((n, s) => n + s.resolvedIssues.length, 0);
+    const features = c.updates.reduce((n, s) => n + s.newFeatures.length, 0);
+
+    let known;
+    const d = c.constraintsDiff;
+    if (d) {
+      known = (zuList(`Cleared: listed for ${c.from.build}, no longer listed`, d.fixed) +
+        zuList(`New: listed for ${c.to.build} only`, d.added) +
+        zuList('Still open in both', d.stillOpen)) || '<p class="zu-hint">Zebra lists no known issues for either build.</p>';
+    } else {
+      const unread = [c.from, c.to].filter((s) => !s.knownConstraints).map((s) => s.build);
+      known = `<p class="zu-hint">Known issues can't be compared: release notes for ${esc(unread.join(' and '))} haven't been read.</p>` +
+        [c.from, c.to].filter((s) => s.knownConstraints).map((s) => zuList(`Known issues in ${s.build}`, s.knownConstraints)).join('');
+    }
+
+    box.innerHTML = `
+      <div class="zu-detail zu-detail--flat">
+        <p><strong>From</strong> ${sideText(c.from)}<br><strong>To</strong> ${sideText(c.to)}</p>
+        <p>
+          <span class="badge zu-count">${c.updates.length} update${c.updates.length === 1 ? '' : 's'}</span>
+          <span class="badge badge--online">${fixes} fix${fixes === 1 ? '' : 'es'}</span>
+          <span class="badge badge--zu-newer">${features} new feature${features === 1 ? '' : 's'}</span>
+          ${issueNames.map((n) => `<span class="badge badge--compliance-ok" title="One of our watched issues is mentioned (highlighted below)">${esc(n)}</span>`).join(' ')}
+        </p>
+        ${c.missing.length ? `<p class="zu-hint zu-warn">Incomplete: no change list could be read for ${esc(c.missing.join(', '))}. Use Re-read notes on those releases.</p>` : ''}
+        <div class="zu-update">
+          <h3>Zebra known issues</h3>
+          ${known}
+        </div>
+        <div class="zu-update">
+          <h3>Updates in between, newest first</h3>
+          ${c.updates.map((s) => `<div class="zu-update"><h4>${esc(s.build)}</h4>${zuUpdateBody(s, matched)}</div>`).join('') ||
+            '<p class="zu-hint">No update details found between these builds.</p>'}
+        </div>
+      </div>`;
+  }
+
+  // buildFilter: { build, model } set by clicking a build tile, or null.
+  const zuDev = { sortKey: 'name', sortDir: 1, expanded: new Set(), buildFilter: null, showAll: false };
+  // The plain list shows this many guns until "Show all" is clicked, so the sections
+  // below it stay within reach without a second scrollbar inside the page.
+  const ZU_PREVIEW_ROWS = 15;
+  const zuNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+  function renderZebraBuildTiles() {
+    const fleet = zebraTab.fleet;
+    const f = zuDev.buildFilter;
+    zuEl('zu-build-tiles').innerHTML = fleet.builds.map((b, i) => {
+      const active = f && f.build === b.build && f.model === b.model;
+      const tone = b.vsTarget === 0 ? 'ok' : b.vsTarget > 0 ? 'newer' : 'behind';
+      return `
+        <button type="button" class="zu-tile zu-tile--${tone}${active ? ' zu-tile--active' : ''}" data-zu-tile="${i}"
+          aria-pressed="${active ? 'true' : 'false'}" title="${active ? 'Click to clear this filter' : 'Show only these guns'}">
+          <span class="zu-tile-build">${esc(zuShortBuild(b.build)) || 'Unknown build'}</span>
+          <span class="zu-tile-meta">${esc(b.model)} · <strong>${b.total}</strong></span>
+          ${zuVsBadge(b.vsTarget)}
+        </button>`;
+    }).join('') || '<span class="zu-hint">No Zebra devices found.</span>';
+  }
+
+  // Grouping key for the grouped views.
+  function zuGroupKey(d, view) {
+    return view === 'build' ? `${zuShortBuild(d.build) || 'Unknown build'} · ${d.model}` : (d.group || '(no group)');
+  }
+
+  function zuStatusText(vs) {
+    if (vs === null || vs === undefined) return 'Unknown build';
+    return vs === 0 ? 'On target' : vs < 0 ? 'Behind' : 'Newer';
+  }
+
+  function zuFilteredDevices() {
+    const fleet = zebraTab.fleet;
+    if (!fleet) return [];
+    const term = zuEl('zu-dev-search').value.trim().toLowerCase();
+    const model = zuEl('zu-dev-model').value;
+    const status = zuEl('zu-dev-status').value;
+    const tile = zuDev.buildFilter;
+    const rows = fleet.devices.filter((d) =>
+      (!tile || (d.build === tile.build && d.model === tile.model)) &&
+      // A picked tile overrides the status filter, so On-target tiles still show their guns.
+      (tile || status === 'all' ||
+        (status === 'behind' && (d.vsTarget === null || d.vsTarget < 0)) ||
+        (status === 'ontarget' && d.vsTarget !== null && d.vsTarget >= 0)) &&
+      (!model || d.model === model) &&
+      (!term || `${d.name} ${d.groupPath} ${d.build} ${d.serial}`.toLowerCase().includes(term)));
+    const { sortKey, sortDir } = zuDev;
+    const val = (d) => {
+      if (sortKey === 'lastCheckIn') return Date.parse(d.lastCheckIn) || 0;
+      if (sortKey === 'vsTarget') return d.vsTarget === null ? -2 : d.vsTarget;
+      return d[sortKey] || '';
+    };
+    return rows.sort((a, b) => {
+      const va = val(a), vb = val(b);
+      const c = typeof va === 'number' ? va - vb : zuNameCollator.compare(va, vb);
+      return (c || zuNameCollator.compare(a.name, b.name)) * (c ? sortDir : 1);
+    });
+  }
+
+  function zuDeviceRow(d) {
+    return `
+      <tr>
+        <td>${esc(d.name)}</td>
+        <td class="cell-model">${esc(d.model)}</td>
+        <td class="cell-firmware">${esc(zuShortBuild(d.build)) || '<span class="cell-na">unknown</span>'}</td>
+        <td class="cell-firmware">${esc(zuShortBuild(d.target)) || '<span class="cell-na">—</span>'}</td>
+        <td>${zuVsBadge(d.vsTarget)}</td>
+        <td title="${esc(d.groupPath)}">${esc(d.group)}</td>
+        <td class="cell-lastseen">${whenHtml(d.lastCheckIn)}</td>
+      </tr>`;
+  }
+
+  function renderZebraDevices() {
+    const fleet = zebraTab.fleet;
+    if (!fleet) return;
+    const rows = zuFilteredDevices();
+    const view = zuEl('zu-dev-view').value;
+    const grouped = view !== 'list';
+    zuEl('zu-dev-expand').classList.toggle('hidden', !grouped);
+    zuEl('zu-dev-collapse').classList.toggle('hidden', !grouped);
+    document.querySelectorAll('#tab-zebraupdates th[data-zu-sort]').forEach((th) => {
+      th.classList.toggle('zu-sorted', th.dataset.zuSort === zuDev.sortKey);
+      th.dataset.dir = zuDev.sortDir > 0 ? 'asc' : 'desc';
+    });
+    const behindTotal = fleet.devices.filter((d) => d.vsTarget === null || d.vsTarget < 0).length;
+    zuEl('zu-dev-count').textContent = `${rows.length} shown · ${behindTotal} of ${fleet.total} guns behind their model's target`;
+    const body = zuEl('zu-dev-body');
+    const more = zuEl('zu-dev-more');
+    more.classList.add('hidden');
+    if (!rows.length) {
+      body.innerHTML = `<tr class="table-placeholder"><td colspan="7">${behindTotal || zuEl('zu-dev-status').value !== 'behind' ? 'No guns match the filter.' : 'Every gun is on its model\'s target build.'}</td></tr>`;
+      return;
+    }
+    if (!grouped) {
+      const collapsible = rows.length > ZU_PREVIEW_ROWS;
+      const shown = collapsible && !zuDev.showAll ? rows.slice(0, ZU_PREVIEW_ROWS) : rows;
+      body.innerHTML = shown.map(zuDeviceRow).join('');
+      if (collapsible) {
+        more.classList.remove('hidden');
+        zuEl('zu-dev-toggle').textContent = zuDev.showAll ? `Show first ${ZU_PREVIEW_ROWS}` : `Show all ${rows.length} guns`;
+        if (!zuDev.showAll) zuEl('zu-dev-count').textContent = `First ${ZU_PREVIEW_ROWS} of ${rows.length} shown · ${behindTotal} of ${fleet.total} guns behind their model's target`;
+      }
+      return;
+    }
+    const searching = zuEl('zu-dev-search').value.trim() !== '';
+    const groups = new Map();
+    for (const d of rows) {
+      const key = zuGroupKey(d, view);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(d);
+    }
+    // Build groups follow the server's newest-first build order; departments sort by name.
+    const buildOrder = new Map(fleet.builds.map((b, i) => [zuGroupKey(b, 'build'), i]));
+    const keys = [...groups.keys()].sort(view === 'build'
+      ? (a, b) => (buildOrder.get(a) ?? 999) - (buildOrder.get(b) ?? 999)
+      : zuNameCollator.compare);
+    // A single picked tile has one group: open it so the guns show straight away.
+    const autoOpen = searching || (zuDev.buildFilter && keys.length === 1);
+    body.innerHTML = keys.map((g) => {
+      const list = groups.get(g);
+      const behind = list.filter((d) => d.vsTarget === null || d.vsTarget < 0).length;
+      const open = autoOpen || zuDev.expanded.has(g);
+      return `
+        <tr class="zu-group-row" data-zu-group="${esc(g)}">
+          <td colspan="7"><span class="zu-caret">${open ? '▾' : '▸'}</span> <strong>${esc(g)}</strong>
+            <span class="badge zu-count">${list.length} gun${list.length === 1 ? '' : 's'}</span>
+            ${behind ? `<span class="badge badge--offline">${behind} behind</span>` : '<span class="badge badge--online">All on target</span>'}</td>
+        </tr>${open ? list.map(zuDeviceRow).join('') : ''}`;
+    }).join('');
+  }
+
+  // A picked build tile overrides the status filter (and names its own model), so
+  // it replaces both in the file name.
+  function zuExportFileName() {
+    const tile   = zuDev.buildFilter;
+    const status = zuEl('zu-dev-status').value;
+    const filters = tile
+      ? [zuShortBuild(tile.build), tile.model]
+      : [zuEl('zu-dev-model').value, status === 'all' ? '' : status];
+    return exportFileName('zebra-os-builds', filters, zuEl('zu-dev-search').value.trim());
+  }
+
+  function exportZebraDevices() {
+    const headers = ['Device', 'Model', 'Serial', 'Android version', 'Build', 'Status vs target', 'Target build',
+      'Department', 'SOTI group path', 'Online', 'Last check-in'];
+    const rows = zuFilteredDevices().map((d) => [
+      d.name, d.model, d.serial, d.androidVersion, d.build, zuStatusText(d.vsTarget), d.target || '',
+      d.group, d.groupPath, d.isOnline ? 'Online' : 'Offline', csvDateTime(d.lastCheckIn),
+    ]);
+    downloadCsvData(zuExportFileName(), headers, rows);
+  }
+
+  function renderZebraSummary() {
+    const fleet = zebraTab.fleet;
+    if (fleet) {
+      const targets = Object.entries(fleet.targets || {}).sort(([a], [b]) => a.localeCompare(b));
+      zuEl('zu-stat-target').innerHTML = targets.map(([model, build]) =>
+        `<div class="zu-target-line"><span class="zu-target-model">${esc(model)}</span> ${esc(zuShortBuild(build))}</div>`).join('') || '—';
+      const on = fleet.devices.filter((d) => d.vsTarget === 0).length;
+      const behind = fleet.devices.filter((d) => d.vsTarget === null || d.vsTarget < 0).length;
+      zuEl('zu-stat-ontarget').textContent = `${on} / ${fleet.total}`;
+      zuEl('zu-stat-behind').textContent = String(behind);
+    }
+    // Newest release Zebra has published for any fleet model; falls back to the listed releases.
+    const published = ((zebraTab.latest && zebraTab.latest.models) || []).map((m) => m.latest).filter(Boolean)
+      .sort((a, b) => String(b.releaseDate || '').localeCompare(String(a.releaseDate || '')))[0];
+    const st = zebraTab.state;
+    if (published) {
+      zuEl('zu-stat-newest').textContent = published.build;
+      zuEl('zu-stat-newest-date').textContent = published.releaseDate ? `Released ${zuDate(published.releaseDate)}` : '';
+    } else if (st && st.releases.length) {
+      zuEl('zu-stat-newest').textContent = zuShortBuild(st.releases[0].build);
+      zuEl('zu-stat-newest-date').textContent = 'Newest listed release (zebra.com not checked)';
+    }
+  }
+
+  function zuConstraintSummary(r) {
+    if (!r.knownConstraints) return '<span class="cell-na">notes not read</span>';
+    if (r.vsTarget <= 0) return `${r.knownConstraints.length} listed`;
+    const d = r.constraintsVsTarget;
+    if (!d) return `${r.knownConstraints.length} listed`;
+    const parts = [];
+    if (d.fixed.length) parts.push(`<span class="badge badge--online">${d.fixed.length} fixed</span>`);
+    if (d.added.length) parts.push(`<span class="badge badge--offline">${d.added.length} new</span>`);
+    parts.push(`<span class="zu-hint">${d.stillOpen.length} unchanged</span>`);
+    return parts.join(' ');
+  }
+
+  function renderZebraReleases() {
+    const rows = zebraTab.state.releases.map((r) => {
+      const issueNames = [...new Set(r.matches.map((m) => m.issueTitle))];
+      return `
+        <tr${r.vsTarget > 0 ? ' class="zu-row-newer"' : ''}>
+          <td class="cell-firmware">${esc(zuShortBuild(r.build))}${r.releaseNotesUrl ? `<br><a class="cell-ip-link" href="${esc(r.releaseNotesUrl)}" target="_blank" rel="noopener">Release notes</a>` : ''}</td>
+          <td>${r.releaseDate ? esc(zuDate(r.releaseDate)) : '<span class="cell-na">—</span>'}</td>
+          <td>${r.parsed ? esc(r.parsed.securityBulletin || '—') : '<span class="cell-na">notes not read</span>'}</td>
+          <td>${zuVsBadge(r.vsTarget)}</td>
+          <td>${zuConstraintSummary(r)}</td>
+          <td>${issueNames.length ? issueNames.map((n) => `<span class="badge badge--compliance-ok">${esc(n)}</span>`).join(' ') : '<span class="cell-na">none</span>'}</td>
+          <td class="cell-actions">
+            <button class="btn btn--sm" data-zu-action="details" data-build="${esc(r.build)}">${zebraTab.openBuild === r.build ? 'Hide' : 'Details'}</button>
+            <button class="btn btn--sm" data-zu-action="compare" data-build="${esc(r.build)}" title="Compare this release with the build most of the fleet is on">Compare</button>
+            <button class="btn btn--sm" data-zu-action="refresh" data-build="${esc(r.build)}">Re-read notes</button>
+            ${r.vsTarget === 0 || r.source === 'zebra.com' ? '' : `<button class="btn btn--sm" data-zu-action="remove" data-build="${esc(r.build)}" title="Take this hand-added release off the list">Remove</button>`}
+          </td>
+        </tr>`;
+    });
+    zuEl('zu-releases-body').innerHTML = rows.join('') ||
+      '<tr class="table-placeholder"><td colspan="7">No releases listed yet. Click Check now under Latest from Zebra, or add one by hand.</td></tr>';
+  }
+
+  function zuList(title, items, highlight) {
+    return items && items.length
+      ? `<h4>${esc(title)}</h4><ul>${items.map((i) => `<li${highlight && highlight.has(i) ? ' class="zu-match"' : ''}>${esc(i)}</li>`).join('')}</ul>`
+      : '';
+  }
+
+  function renderZebraReleaseDetail() {
+    const box = zuEl('zu-release-detail');
+    const r = zebraTab.state && zebraTab.state.releases.find((x) => x.build === zebraTab.openBuild);
+    if (!r) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+    const matchedItems = new Set(r.matches.map((m) => m.item));
+    const updateBody = (s) => `
+        <p class="zu-hint">${esc(s.summary)}</p>
+        ${zuList('Resolved issues (what this hotfix fixes)', s.resolvedIssues, matchedItems)}
+        ${zuList('New features', s.newFeatures, matchedItems)}
+        ${zuList('Usage notes', s.usageNotes)}
+        ${!s.resolvedIssues.length && !s.newFeatures.length ? '<p class="zu-hint">No bug fixes or features listed: security patches only.</p>' : ''}`;
+
+    const own = r.ownUpdate
+      ? `<h3>What this hotfix fixed${r.previousUpdate ? ` (vs previous update ${esc(zuShortBuild(r.previousUpdate))})` : ''}</h3>${updateBody(r.ownUpdate)}`
+      : '<p class="zu-hint">This build\'s own LifeGuard section wasn\'t found in the notes.</p>';
+
+    const d = r.constraintsVsPrevious;
+    let known;
+    if (!r.knownConstraints) known = '<p class="zu-hint">Release notes not read yet.</p>';
+    else if (!d) known = zuList('Zebra known issues in this build', r.knownConstraints) || '<p class="zu-hint">None listed.</p>';
+    else {
+      known = (zuList('Fixed (no longer listed)', d.fixed) + zuList('New in this build', d.added) + zuList('Still open', d.stillOpen)) ||
+        '<p class="zu-hint">None listed.</p>';
+      if (!d.fixed.length && !d.added.length) known = '<p class="zu-hint">Same list as the previous release: nothing fixed or added.</p>' + known;
+    }
+
+    // Cumulative view only adds something when more than this hotfix's own update is in range.
+    const cumulative = r.sinceBaseline.length > 1
+      ? `<h3>All updates since ${esc(zuShortBuild(zebraTab.state.baseline))} (${r.sinceBaseline.length})</h3>` +
+        r.sinceBaseline.map((s) => `<div class="zu-update"><h4>${esc(s.build)}</h4>${updateBody(s)}</div>`).join('')
+      : '';
+
+    box.innerHTML = `
+      <div class="zu-detail">
+        <h3>${esc(zuShortBuild(r.build))}</h3>
+        ${r.parsed && r.parsed.models ? `<p class="zu-hint">Covers: ${esc(r.parsed.models)}</p>` : ''}
+        <div class="zu-update">${own}</div>
+        <div class="zu-update">
+          <h3>Zebra known issues${r.previousListed ? ` vs ${esc(zuShortBuild(r.previousListed))}` : ''}</h3>
+          ${known}
+        </div>
+        ${cumulative ? `<div class="zu-update">${cumulative}</div>` : ''}
+      </div>`;
+    box.classList.remove('hidden');
+  }
+
+  function renderZebraConstraints() {
+    const st = zebraTab.state;
+    const box = zuEl('zu-constraints');
+    const target = st.releases.find((r) => r.build === st.currentTarget);
+    if (!target || !target.knownConstraints) {
+      box.innerHTML = `<p class="zu-hint">Release notes for ${esc(zuShortBuild(st.currentTarget))} haven't been read yet. Click Re-read notes on that release.</p>`;
+      return;
+    }
+    const newer = st.releases.filter((r) => r.vsTarget > 0 && r.constraintsVsTarget);
+    const fixedBy = new Map();
+    for (const r of newer) for (const c of r.constraintsVsTarget.fixed) if (!fixedBy.has(c)) fixedBy.set(c, r.build);
+    box.innerHTML = target.knownConstraints.length
+      ? `<ul>${target.knownConstraints.map((c) => `<li>${esc(c)}${fixedBy.has(c)
+        ? ` <span class="badge badge--online">Fixed in ${esc(zuShortBuild(fixedBy.get(c)))}</span>` : ''}</li>`).join('')}</ul>`
+      : '<p class="zu-hint">Zebra lists no known constraints for this build.</p>';
+  }
+
+  async function addZebraRelease() {
+    const btn = zuEl('zu-add-btn');
+    btn.disabled = true;
+    btn.textContent = 'Reading release notes…';
+    try {
+      await zuApi('/api/zebra/releases', zuJson('POST', {
+        build: zuEl('zu-add-build').value.trim(),
+        releaseNotesUrl: zuEl('zu-add-url').value.trim(),
+      }));
+      zuEl('zu-add-build').value = '';
+      zuEl('zu-add-url').value = '';
+      zuEl('zu-error-banner').classList.add('hidden');
+      await loadZebraState();
+    } catch (err) {
+      zuShowError(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Add release';
+    }
+  }
 
   const profilesTab = {
     lastUpdatedText: '',
@@ -2217,11 +4728,61 @@
     sort:   { key: 'Name', dir: 'asc' },
   };
 
+  const profileColumns = [
+    { key: 'name', label: 'Name' },
+    { key: 'family', label: 'Family' },
+    { key: 'status', label: 'Status' },
+    { key: 'version', label: 'Version' },
+    { key: 'lastModified', label: 'Last Modified' },
+  ];
+
+  // What each column writes to the CSV export, keyed like profileColumns.
+  const PROFILE_EXPORT_VALUES = {
+    name:         (p) => p.Name || '',
+    family:       (p) => platformLabel(p.DeviceFamily),
+    status:       (p) => p.Status || '',
+    version:      (p) => p.ActiveVersionNumber ?? '',
+    lastModified: (p) => csvDateTime(p.LastModified),
+  };
+
   function initProfilesList() {
     document.getElementById('profiles-list-search').addEventListener('input', renderProfilesList);
     document.getElementById('profiles-list-family-filter').addEventListener('change', renderProfilesList);
-    document.getElementById('profiles-list-refresh').addEventListener('click', fetchProfilesList);
     document.getElementById('profiles-back-btn').addEventListener('click', showProfilesList);
+
+    // Column and view management for Profiles
+    renderColumnsDropdown('profiles', profileColumns, viewStates.profiles.hidden);
+
+    const profilesCsvBtn = document.getElementById('profiles-csv-btn');
+    if (profilesCsvBtn) {
+      // Exports what is on screen: the filtered rows, in the sort shown, with the columns ticked in Columns.
+      profilesCsvBtn.addEventListener('click', () => {
+        const cols = profileColumns.filter((c) => !viewStates.profiles.hidden.has(c.key));
+        const name = exportFileName('mobicontrol-profiles',
+          [filterLabel(document.getElementById('profiles-list-family-filter'))],
+          document.getElementById('profiles-list-search').value.trim());
+        downloadCsvData(name, cols.map((c) => c.label),
+          profilesFilteredSorted().map((p) => cols.map((c) => PROFILE_EXPORT_VALUES[c.key](p))));
+      });
+    }
+
+    const profilesSaveViewBtn = document.getElementById('profiles-save-view-btn');
+    if (profilesSaveViewBtn) {
+      profilesSaveViewBtn.addEventListener('click', () => {
+        saveView('profiles', renderProfilesViewsMenu, () => ({
+          search: document.getElementById('profiles-list-search').value,
+          family: document.getElementById('profiles-list-family-filter').value,
+          sortKey: profilesTab.sort.key,
+          sortDir: profilesTab.sort.dir,
+          hiddenCols: [...viewStates.profiles.hidden],
+        }));
+      });
+    }
+
+    (async () => {
+      await loadViews('profiles');
+      renderProfilesViewsMenu();
+    })();
 
     document.querySelectorAll('#profiles-list-table th[data-sort-profiles]').forEach((th) => {
       th.addEventListener('click', () => {
@@ -2231,6 +4792,102 @@
         renderProfilesList();
       });
     });
+  }
+
+  function renderProfilesViewsMenu() {
+    const list = document.getElementById('profiles-views-list');
+    if (!list) return;
+
+    const activeView = viewStates.profiles.views.find((v) => String(v.id) === viewStates.profiles.activeId);
+    const btn = document.getElementById('profiles-views-btn');
+    if (btn) {
+      btn.innerHTML = activeView
+        ? `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:4px;vertical-align:middle;"></span>View: ${esc(activeView.name)} <span class="tab-chevron">▾</span>`
+        : `Views <span class="tab-chevron">▾</span>`;
+    }
+
+    const defaultRow = `
+      <button type="button" class="tab-dropdown-item ${viewStates.profiles.activeId === null ? 'tab-dropdown-item--active' : ''}" data-profiles-view-default>
+        <span class="tab-dropdown-item-dot"></span>Default (all columns)
+      </button>`;
+
+    if (!viewStates.profiles.views.length) {
+      list.innerHTML = defaultRow + '<div class="tab-dropdown-empty">No saved views yet</div>';
+    } else {
+      list.innerHTML = defaultRow + viewStates.profiles.views.map((v) => `
+        <div class="tab-dropdown-view-row">
+          <button type="button" class="tab-dropdown-item ${viewStates.profiles.activeId === String(v.id) ? 'tab-dropdown-item--active' : ''}" data-profiles-view-id="${v.id}">
+            <span class="tab-dropdown-item-dot"></span>${esc(v.name)}
+          </button>
+          <button type="button" class="tab-dropdown-view-delete" data-profiles-view-delete="${v.id}" title="Delete view">✕</button>
+        </div>
+      `).join('');
+    }
+
+    const defaultBtn = list.querySelector('[data-profiles-view-default]');
+    if (defaultBtn) {
+      defaultBtn.addEventListener('click', () => {
+        document.getElementById('profiles-list-search').value = '';
+        document.getElementById('profiles-list-family-filter').value = '';
+        viewStates.profiles.hidden.clear();
+        profilesTab.sort = { key: null, dir: 'asc' };
+        viewStates.profiles.activeId = null;
+        renderColumnsDropdown('profiles', profileColumns, viewStates.profiles.hidden);
+        renderProfilesViewsMenu();
+        renderProfilesList();
+        document.getElementById('profiles-views-dropdown').classList.add('hidden');
+      });
+    }
+
+    list.querySelectorAll('[data-profiles-view-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const view = viewStates.profiles.views.find((v) => String(v.id) === btn.dataset.profilesViewId);
+        if (!view) return;
+        document.getElementById('profiles-list-search').value = view.config.search || '';
+        document.getElementById('profiles-list-family-filter').value = view.config.family || '';
+        viewStates.profiles.hidden = new Set(view.config.hiddenCols || []);
+        profilesTab.sort = { key: view.config.sortKey || null, dir: view.config.sortDir || 'asc' };
+        viewStates.profiles.activeId = String(view.id);
+        renderColumnsDropdown('profiles', profileColumns, viewStates.profiles.hidden);
+        renderProfilesViewsMenu();
+        renderProfilesList();
+        document.getElementById('profiles-views-dropdown').classList.add('hidden');
+      });
+    });
+
+    list.querySelectorAll('[data-profiles-view-delete]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.profilesViewDelete;
+        if (viewStates.profiles.activeId === String(id)) viewStates.profiles.activeId = null;
+        try {
+          await fetch(`/api/views/profiles/${id}`, { method: 'DELETE' });
+          await loadViews('profiles');
+          renderProfilesViewsMenu();
+        } catch (_) {}
+      });
+    });
+
+    // Add Save View button at the bottom
+    const divider = document.createElement('div');
+    divider.className = 'tab-dropdown-divider';
+    list.appendChild(divider);
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'tab-dropdown-item';
+    saveBtn.textContent = 'Save current view';
+    saveBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      saveView('profiles', renderProfilesViewsMenu, () => ({
+        search: document.getElementById('profiles-list-search').value,
+        family: document.getElementById('profiles-list-family-filter').value,
+        sortKey: profilesTab.sort.key,
+        sortDir: profilesTab.sort.dir,
+        hiddenCols: [...viewStates.profiles.hidden],
+      }));
+    });
+    list.appendChild(saveBtn);
   }
 
   function showProfilesList() {
@@ -2254,7 +4911,7 @@
       profilesTab.lastUpdatedText = data.lastUpdated ? new Date(data.lastUpdated).toLocaleTimeString() : new Date().toLocaleTimeString();
       if (activeTab === 'profiles') elLastUpdated.textContent = profilesTab.lastUpdatedText;
 
-      populateSelectFromData(document.getElementById('profiles-list-family-filter'), profilesTab.all.map((p) => p.DeviceFamily));
+      populateSelectFromData(document.getElementById('profiles-list-family-filter'), profilesTab.all.map((p) => p.DeviceFamily), platformLabel);
 
       updateProfilesStats(profilesTab.all);
       renderProfilesList();
@@ -2280,29 +4937,36 @@
     });
     const familyCardsEl = document.getElementById('profiles-family-cards');
     familyCardsEl.innerHTML = Object.keys(familyCounts).sort().map((fam) => `
-      <div class="card card--total">
-        <div class="card-label">${esc(fam)} Profiles</div>
+      <div class="card card--neutral">
+        <div class="card-label">${esc(platformLabel(fam))}</div>
         <div class="card-value">${familyCounts[fam]}</div>
       </div>`).join('');
   }
 
-  function renderProfilesList() {
-    const tbody   = document.getElementById('profiles-list-table-body');
-    const noRes   = document.getElementById('profiles-list-no-results');
-    const term    = document.getElementById('profiles-list-search').value.trim().toLowerCase();
-    const family  = document.getElementById('profiles-list-family-filter').value;
+  // The profiles left after the family filter and search box, in the sort shown —
+  // used by the table and the CSV export.
+  function profilesFilteredSorted() {
+    const term   = document.getElementById('profiles-list-search').value.trim().toLowerCase();
+    const family = document.getElementById('profiles-list-family-filter').value;
 
     let filtered = profilesTab.all;
     if (family) filtered = filtered.filter((p) => p.DeviceFamily === family);
     if (term)   filtered = filtered.filter((p) => (p.Name || '').toLowerCase().includes(term));
 
     const { key, dir } = profilesTab.sort;
-    const sorted = [...filtered].sort((a, b) => {
+    return [...filtered].sort((a, b) => {
       let va = a[key], vb = b[key];
       if (key === 'LastModified') { va = va ? new Date(va).getTime() : 0; vb = vb ? new Date(vb).getTime() : 0; }
       const cmp = typeof va === 'number' && typeof vb === 'number' ? va - vb : String(va).localeCompare(String(vb));
       return dir === 'asc' ? cmp : -cmp;
     });
+  }
+
+  function renderProfilesList() {
+    applyColumnVisibility('profiles', 'profiles-list-table', profileColumns);
+    const tbody   = document.getElementById('profiles-list-table-body');
+    const noRes   = document.getElementById('profiles-list-no-results');
+    const sorted  = profilesFilteredSorted();
 
     if (!profilesTab.all.length) {
       noRes.classList.add('hidden');
@@ -2320,10 +4984,10 @@
       return `
       <tr class="row-clickable${badProfile ? ' row-alert' : ''}" data-profile-id="${esc(p.ReferenceId)}" data-profile-name="${esc(p.Name)}">
         <td>${badProfile ? '<span class="profile-status-bad">⚠</span> ' : ''}${esc(p.Name)}</td>
-        <td>${esc(p.DeviceFamily) || '<span class="cell-na">—</span>'}</td>
-        <td>${esc(p.Status) || '<span class="cell-na">—</span>'}</td>
+        <td>${buildPlatformBadge(p.DeviceFamily)}</td>
+        <td>${buildAssignmentPill(p.Status)}</td>
         <td>${esc(p.ActiveVersionNumber)}</td>
-        <td class="cell-lastseen">${p.LastModified ? relativeTime(new Date(p.LastModified)) : '<span class="cell-na">—</span>'}</td>
+        <td class="cell-lastseen">${whenHtml(p.LastModified)}</td>
       </tr>`;
     }).join('');
 
@@ -2472,11 +5136,61 @@
     currentPolicyId: null,
   };
 
+  const apppoliciesColumns = [
+    { key: 'name', label: 'Name' },
+    { key: 'family', label: 'Family' },
+    { key: 'apps', label: 'Apps' },
+    { key: 'status', label: 'Status' },
+    { key: 'lastModified', label: 'Last Modified' },
+  ];
+
+  // What each column writes to the CSV export, keyed like apppoliciesColumns.
+  const APPPOLICY_EXPORT_VALUES = {
+    name:         (p) => p.Name || '',
+    family:       (p) => platformLabel(p.Family),
+    apps:         (p) => p.Apps ?? '',
+    status:       (p) => p.Status || '',
+    lastModified: (p) => csvDateTime(p.LastModified),
+  };
+
   function initAppPoliciesList() {
     document.getElementById('apppolicies-list-search').addEventListener('input', renderAppPoliciesList);
     document.getElementById('apppolicies-list-family-filter').addEventListener('change', renderAppPoliciesList);
-    document.getElementById('apppolicies-list-refresh').addEventListener('click', fetchAppPoliciesList);
     document.getElementById('apppolicies-back-btn').addEventListener('click', showAppPoliciesList);
+
+    // Column and view management for App Policies
+    renderColumnsDropdown('apppolicies', apppoliciesColumns, viewStates.apppolicies.hidden);
+
+    const apppoliciesCsvBtn = document.getElementById('apppolicies-csv-btn');
+    if (apppoliciesCsvBtn) {
+      // Exports what is on screen: the filtered rows, in the sort shown, with the columns ticked in Columns.
+      apppoliciesCsvBtn.addEventListener('click', () => {
+        const cols = apppoliciesColumns.filter((c) => !viewStates.apppolicies.hidden.has(c.key));
+        const name = exportFileName('mobicontrol-apppolicies',
+          [filterLabel(document.getElementById('apppolicies-list-family-filter'))],
+          document.getElementById('apppolicies-list-search').value.trim());
+        downloadCsvData(name, cols.map((c) => c.label),
+          appPoliciesFilteredSorted().map((p) => cols.map((c) => APPPOLICY_EXPORT_VALUES[c.key](p))));
+      });
+    }
+
+    const apppoliciesSaveViewBtn = document.getElementById('apppolicies-save-view-btn');
+    if (apppoliciesSaveViewBtn) {
+      apppoliciesSaveViewBtn.addEventListener('click', () => {
+        saveView('apppolicies', renderAppPoliciesViewsMenu, () => ({
+          search: document.getElementById('apppolicies-list-search').value,
+          family: document.getElementById('apppolicies-list-family-filter').value,
+          sortKey: appPoliciesTab.sort.key,
+          sortDir: appPoliciesTab.sort.dir,
+          hiddenCols: [...viewStates.apppolicies.hidden],
+        }));
+      });
+    }
+
+    (async () => {
+      await loadViews('apppolicies');
+      renderAppPoliciesViewsMenu();
+    })();
 
     document.querySelectorAll('#apppolicies-list-table th[data-sort-apppolicies]').forEach((th) => {
       th.addEventListener('click', () => {
@@ -2486,6 +5200,102 @@
         renderAppPoliciesList();
       });
     });
+  }
+
+  function renderAppPoliciesViewsMenu() {
+    const list = document.getElementById('apppolicies-views-list');
+    if (!list) return;
+
+    const activeView = viewStates.apppolicies.views.find((v) => String(v.id) === viewStates.apppolicies.activeId);
+    const btn = document.getElementById('apppolicies-views-btn');
+    if (btn) {
+      btn.innerHTML = activeView
+        ? `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:4px;vertical-align:middle;"></span>View: ${esc(activeView.name)} <span class="tab-chevron">▾</span>`
+        : `Views <span class="tab-chevron">▾</span>`;
+    }
+
+    const defaultRow = `
+      <button type="button" class="tab-dropdown-item ${viewStates.apppolicies.activeId === null ? 'tab-dropdown-item--active' : ''}" data-apppolicies-view-default>
+        <span class="tab-dropdown-item-dot"></span>Default (all columns)
+      </button>`;
+
+    if (!viewStates.apppolicies.views.length) {
+      list.innerHTML = defaultRow + '<div class="tab-dropdown-empty">No saved views yet</div>';
+    } else {
+      list.innerHTML = defaultRow + viewStates.apppolicies.views.map((v) => `
+        <div class="tab-dropdown-view-row">
+          <button type="button" class="tab-dropdown-item ${viewStates.apppolicies.activeId === String(v.id) ? 'tab-dropdown-item--active' : ''}" data-apppolicies-view-id="${v.id}">
+            <span class="tab-dropdown-item-dot"></span>${esc(v.name)}
+          </button>
+          <button type="button" class="tab-dropdown-view-delete" data-apppolicies-view-delete="${v.id}" title="Delete view">✕</button>
+        </div>
+      `).join('');
+    }
+
+    const defaultBtn = list.querySelector('[data-apppolicies-view-default]');
+    if (defaultBtn) {
+      defaultBtn.addEventListener('click', () => {
+        document.getElementById('apppolicies-list-search').value = '';
+        document.getElementById('apppolicies-list-family-filter').value = '';
+        viewStates.apppolicies.hidden.clear();
+        appPoliciesTab.sort = { key: null, dir: 'asc' };
+        viewStates.apppolicies.activeId = null;
+        renderColumnsDropdown('apppolicies', apppoliciesColumns, viewStates.apppolicies.hidden);
+        renderAppPoliciesViewsMenu();
+        renderAppPoliciesList();
+        document.getElementById('apppolicies-views-dropdown').classList.add('hidden');
+      });
+    }
+
+    list.querySelectorAll('[data-apppolicies-view-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const view = viewStates.apppolicies.views.find((v) => String(v.id) === btn.dataset.apppoliciesViewId);
+        if (!view) return;
+        document.getElementById('apppolicies-list-search').value = view.config.search || '';
+        document.getElementById('apppolicies-list-family-filter').value = view.config.family || '';
+        viewStates.apppolicies.hidden = new Set(view.config.hiddenCols || []);
+        appPoliciesTab.sort = { key: view.config.sortKey || null, dir: view.config.sortDir || 'asc' };
+        viewStates.apppolicies.activeId = String(view.id);
+        renderColumnsDropdown('apppolicies', apppoliciesColumns, viewStates.apppolicies.hidden);
+        renderAppPoliciesViewsMenu();
+        renderAppPoliciesList();
+        document.getElementById('apppolicies-views-dropdown').classList.add('hidden');
+      });
+    });
+
+    list.querySelectorAll('[data-apppolicies-view-delete]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.apppoliciesViewDelete;
+        if (viewStates.apppolicies.activeId === String(id)) viewStates.apppolicies.activeId = null;
+        try {
+          await fetch(`/api/views/apppolicies/${id}`, { method: 'DELETE' });
+          await loadViews('apppolicies');
+          renderAppPoliciesViewsMenu();
+        } catch (_) {}
+      });
+    });
+
+    // Add Save View button at the bottom
+    const divider = document.createElement('div');
+    divider.className = 'tab-dropdown-divider';
+    list.appendChild(divider);
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'tab-dropdown-item';
+    saveBtn.textContent = 'Save current view';
+    saveBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      saveView('apppolicies', renderAppPoliciesViewsMenu, () => ({
+        search: document.getElementById('apppolicies-list-search').value,
+        family: document.getElementById('apppolicies-list-family-filter').value,
+        sortKey: appPoliciesTab.sort.key,
+        sortDir: appPoliciesTab.sort.dir,
+        hiddenCols: [...viewStates.apppolicies.hidden],
+      }));
+    });
+    list.appendChild(saveBtn);
   }
 
   function showAppPoliciesList() {
@@ -2509,7 +5319,7 @@
       appPoliciesTab.lastUpdatedText = data.lastUpdated ? new Date(data.lastUpdated).toLocaleTimeString() : new Date().toLocaleTimeString();
       if (activeTab === 'apppolicies') elLastUpdated.textContent = appPoliciesTab.lastUpdatedText;
 
-      populateSelectFromData(document.getElementById('apppolicies-list-family-filter'), appPoliciesTab.all.map((p) => p.Family));
+      populateSelectFromData(document.getElementById('apppolicies-list-family-filter'), appPoliciesTab.all.map((p) => p.Family), platformLabel);
 
       updateAppPoliciesStats(appPoliciesTab.all);
       renderAppPoliciesList();
@@ -2532,15 +5342,15 @@
       familyCounts[fam] = (familyCounts[fam] || 0) + 1;
     });
     document.getElementById('apppolicies-family-cards').innerHTML = Object.keys(familyCounts).sort().map((fam) => `
-      <div class="card card--total">
-        <div class="card-label">${esc(fam)} Policies</div>
+      <div class="card card--neutral">
+        <div class="card-label">${esc(platformLabel(fam))}</div>
         <div class="card-value">${familyCounts[fam]}</div>
       </div>`).join('');
   }
 
-  function renderAppPoliciesList() {
-    const tbody  = document.getElementById('apppolicies-list-table-body');
-    const noRes  = document.getElementById('apppolicies-list-no-results');
+  // The app policies left after the family filter and search box, in the sort
+  // shown — used by the table and the CSV export.
+  function appPoliciesFilteredSorted() {
     const term   = document.getElementById('apppolicies-list-search').value.trim().toLowerCase();
     const family = document.getElementById('apppolicies-list-family-filter').value;
 
@@ -2549,12 +5359,19 @@
     if (term)   filtered = filtered.filter((p) => (p.Name || '').toLowerCase().includes(term));
 
     const { key, dir } = appPoliciesTab.sort;
-    const sorted = [...filtered].sort((a, b) => {
+    return [...filtered].sort((a, b) => {
       let va = a[key], vb = b[key];
       if (key === 'LastModified') { va = va ? new Date(va).getTime() : 0; vb = vb ? new Date(vb).getTime() : 0; }
       const cmp = typeof va === 'number' && typeof vb === 'number' ? va - vb : String(va).localeCompare(String(vb));
       return dir === 'asc' ? cmp : -cmp;
     });
+  }
+
+  function renderAppPoliciesList() {
+    applyColumnVisibility('apppolicies', 'apppolicies-list-table', apppoliciesColumns);
+    const tbody  = document.getElementById('apppolicies-list-table-body');
+    const noRes  = document.getElementById('apppolicies-list-no-results');
+    const sorted = appPoliciesFilteredSorted();
 
     if (!appPoliciesTab.all.length) {
       noRes.classList.add('hidden');
@@ -2570,10 +5387,10 @@
     tbody.innerHTML = sorted.map((p) => `
       <tr class="row-clickable" data-policy-id="${esc(p.ReferenceId)}" data-policy-name="${esc(p.Name)}" data-policy-family="${esc(p.Family)}">
         <td>${esc(p.Name)}</td>
-        <td>${esc(p.Family)}</td>
+        <td>${buildPlatformBadge(p.Family)}</td>
         <td>${esc(p.Apps)}</td>
-        <td>${esc(p.Status) || '<span class="cell-na">—</span>'}</td>
-        <td class="cell-lastseen">${p.LastModified ? relativeTime(new Date(p.LastModified)) : '<span class="cell-na">—</span>'}</td>
+        <td>${buildAssignmentPill(p.Status)}</td>
+        <td class="cell-lastseen">${whenHtml(p.LastModified)}</td>
       </tr>`).join('');
 
     tbody.querySelectorAll('tr[data-policy-id]').forEach((row) => {
@@ -2657,7 +5474,8 @@
           <h4>Apps Pushed by This Policy</h4>
           ${apps.length ? `
             <ul class="mcapp-perm-list">
-              ${apps.map((a) => `<li><strong>${esc(a.name)}</strong>${a.version ? ` (v${esc(a.version)})` : ''} <span class="cell-na">— ${esc(a.packageId)} · ${esc(a.source)}</span></li>`).join('')}
+              ${apps.map((a) => `<li><strong>${esc(a.name)}</strong>${a.version ? ` (v${esc(a.version)})` : ''} <span class="cell-na">— ${esc(a.packageId)} · ${esc(a.source)}</span>
+                <button type="button" class="btn btn--sm open-app-btn" style="margin-left:6px;" data-app-ref="${esc(a.referenceId || '')}" data-app-pkg="${esc(a.packageId || '')}">View app &rarr;</button></li>`).join('')}
             </ul>` : '<span class="cell-na">No apps found for this policy</span>'}
 
           <div class="detail-profile-header" style="justify-content:flex-start;">
@@ -2668,14 +5486,14 @@
             ${groupsWithDevices.map((g) => `
               <div class="mcapp-group-block">
                 <div class="mcapp-group-path">${esc(g.path)} <span class="cell-na">(${g.devices.length} device${g.devices.length === 1 ? '' : 's'})</span></div>
-                ${g.devices.length
-                  ? `<ul class="mcapp-perm-list">${g.devices.map((d) => `<li>${esc(d.name)}</li>`).join('')}</ul>`
-                  : '<span class="cell-na">No matching devices currently in our device list</span>'}
+                ${buildDeviceList(`policy::${referenceId}::${g.path}`, g.devices.map((d) => ({ id: d.id, name: d.name })))}
               </div>`).join('')}
             ${devices.length ? `
-              <div class="detail-profile-header" style="margin:8px 0 4px;"><strong style="font-size:0.8rem;">Individually Assigned Devices</strong></div>
-              <ul class="mcapp-perm-list">${devices.slice().sort((a, b) => (a.deviceName || '').localeCompare(b.deviceName || '', undefined, { numeric: true }))
-                .map((d) => `<li>${esc(d.deviceName)} <span class="cell-na">(${esc(d.parentPath)})</span></li>`).join('')}</ul>` : ''}
+              <div class="mcapp-group-block">
+                <div class="mcapp-group-path">Individually assigned devices</div>
+                ${buildDeviceList(`policy::${referenceId}::individual`,
+                  devices.map((d) => ({ id: d.deviceId, name: d.deviceName, parentPath: d.parentPath })))}
+              </div>` : ''}
           ` : '<span class="cell-na">Not currently assigned to any group or device.</span>'}
 
           <h4>Policy Log</h4>
@@ -2705,6 +5523,9 @@
         </div>`;
 
       document.getElementById('apppolicy-log-fetch').addEventListener('click', () => fetchAppPolicyLogs(referenceId));
+      contentEl.querySelectorAll('.open-app-btn').forEach((btn) => {
+        btn.addEventListener('click', () => openAppFromPolicy(btn.dataset.appRef, btn.dataset.appPkg));
+      });
 
       const exportBtn = contentEl.querySelector('.export-policy-assignments-btn');
       if (exportBtn) exportBtn.addEventListener('click', () => downloadCsv(`${policy.Name}-assignments.csv`, exportRows));
@@ -2743,20 +5564,7 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
 
-      const logs = data.logs || [];
-      bodyEl.innerHTML = logs.length ? `
-        <table class="printer-table">
-          <thead><tr><th>Timestamp</th><th>Severity</th><th>Source</th><th>Message</th></tr></thead>
-          <tbody>
-            ${logs.map((l) => `
-              <tr>
-                <td class="cell-lastseen">${l.TimeStamp ? new Date(l.TimeStamp).toLocaleString() : '<span class="cell-na">—</span>'}</td>
-                <td>${buildEventSeverityBadge(l.EventSeverity)}</td>
-                <td>${esc(l.SourceName) || '<span class="cell-na">—</span>'}</td>
-                <td>${esc(l.Message) || '<span class="cell-na">—</span>'}</td>
-              </tr>`).join('')}
-          </tbody>
-        </table>` : '<div class="cell-na" style="padding:16px 0;">No log entries found for this range.</div>';
+      renderPolicyLogs(bodyEl, data.logs || []);
     } catch (e) {
       bodyEl.innerHTML = '';
       errorEl.textContent = e.message;
@@ -3090,7 +5898,142 @@
     e.autoChk.addEventListener('change', portalsUpdateSettings);
     e.intervalSel.addEventListener('change', portalsUpdateSettings);
 
+    // Column and view management for Portals
+    const portalColumns = [
+      { key: 'id', label: '#' },
+      { key: 'location', label: 'Location' },
+      { key: 'name', label: 'Portal' },
+      { key: 'url', label: 'URL' },
+      { key: 'status', label: 'Status' },
+      { key: 'http', label: 'HTTP' },
+      { key: 'responseTime', label: 'Response Time' },
+      { key: 'lastChecked', label: 'Last Checked' },
+      { key: 'history', label: 'History' },
+    ];
+    renderColumnsDropdown('portals', portalColumns, viewStates.portals.hidden);
+
+    const portalCsvBtn = document.getElementById('portal-csv-btn');
+    if (portalCsvBtn) {
+      portalCsvBtn.addEventListener('click', () => {
+        const headers = ['#', 'Location', 'Portal', 'URL', 'Status', 'HTTP', 'Response Time', 'Last Checked'];
+        const rows = portalsTab.portals.map((p, idx) => [
+          idx + 1,
+          p.location || '',
+          p.name || '',
+          p.url || '',
+          p.status || '',
+          p.httpCode || '',
+          p.responseTime ? `${p.responseTime}ms` : '',
+          p.checkedAt ? new Date(p.checkedAt).toLocaleString() : '',
+        ]);
+        downloadCsvData('portals.csv', headers, rows);
+      });
+    }
+
+    const portalSaveViewBtn = document.getElementById('portal-save-view-btn');
+    if (portalSaveViewBtn) {
+      portalSaveViewBtn.addEventListener('click', () => {
+        saveView('portals', renderPortalViewsMenu, () => ({
+          hiddenCols: [...viewStates.portals.hidden],
+        }));
+      });
+    }
+
+    (async () => {
+      await loadViews('portals');
+      renderPortalViewsMenu();
+    })();
+
     startPortalsPoll();
+  }
+
+  function renderPortalViewsMenu() {
+    const list = document.getElementById('portals-views-list');
+    if (!list) return;
+
+    const activeView = viewStates.portals.views.find((v) => String(v.id) === viewStates.portals.activeId);
+    const btn = document.getElementById('portals-views-btn');
+    if (btn) {
+      btn.innerHTML = activeView
+        ? `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:4px;vertical-align:middle;"></span>View: ${esc(activeView.name)} <span class="tab-chevron">▾</span>`
+        : `Views <span class="tab-chevron">▾</span>`;
+    }
+
+    const defaultRow = `
+      <button type="button" class="tab-dropdown-item ${viewStates.portals.activeId === null ? 'tab-dropdown-item--active' : ''}" data-portal-view-default>
+        <span class="tab-dropdown-item-dot"></span>Default (all columns)
+      </button>`;
+
+    if (!viewStates.portals.views.length) {
+      list.innerHTML = defaultRow + '<div class="tab-dropdown-empty">No saved views yet</div>';
+    } else {
+      list.innerHTML = defaultRow + viewStates.portals.views.map((v) => `
+        <div class="tab-dropdown-view-row">
+          <button type="button" class="tab-dropdown-item ${viewStates.portals.activeId === String(v.id) ? 'tab-dropdown-item--active' : ''}" data-portal-view-id="${v.id}">
+            <span class="tab-dropdown-item-dot"></span>${esc(v.name)}
+          </button>
+          <button type="button" class="tab-dropdown-view-delete" data-portal-view-delete="${v.id}" title="Delete view">✕</button>
+        </div>
+      `).join('');
+    }
+
+    const defaultBtn = list.querySelector('[data-portal-view-default]');
+    if (defaultBtn) {
+      defaultBtn.addEventListener('click', () => {
+        viewStates.portals.hidden.clear();
+        viewStates.portals.activeId = null;
+        renderColumnsDropdown('portals', [
+          { key: 'id', label: '#' },
+          { key: 'location', label: 'Location' },
+          { key: 'name', label: 'Portal' },
+          { key: 'url', label: 'URL' },
+          { key: 'status', label: 'Status' },
+          { key: 'http', label: 'HTTP' },
+          { key: 'responseTime', label: 'Response Time' },
+          { key: 'lastChecked', label: 'Last Checked' },
+          { key: 'history', label: 'History' },
+        ], viewStates.portals.hidden);
+        renderPortalViewsMenu();
+        renderPortalsTable(portalsTab.portals);
+        document.getElementById('portals-views-dropdown').classList.add('hidden');
+      });
+    }
+
+    list.querySelectorAll('[data-portal-view-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const view = viewStates.portals.views.find((v) => String(v.id) === btn.dataset.portalViewId);
+        if (!view) return;
+        viewStates.portals.hidden = new Set(view.config.hiddenCols || []);
+        viewStates.portals.activeId = String(view.id);
+        renderColumnsDropdown('portals', [
+          { key: 'id', label: '#' },
+          { key: 'location', label: 'Location' },
+          { key: 'name', label: 'Portal' },
+          { key: 'url', label: 'URL' },
+          { key: 'status', label: 'Status' },
+          { key: 'http', label: 'HTTP' },
+          { key: 'responseTime', label: 'Response Time' },
+          { key: 'lastChecked', label: 'Last Checked' },
+          { key: 'history', label: 'History' },
+        ], viewStates.portals.hidden);
+        renderPortalViewsMenu();
+        renderPortalsTable(portalsTab.portals);
+        document.getElementById('portals-views-dropdown').classList.add('hidden');
+      });
+    });
+
+    list.querySelectorAll('[data-portal-view-delete]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.portalViewDelete;
+        if (viewStates.portals.activeId === String(id)) viewStates.portals.activeId = null;
+        try {
+          await fetch(`/api/views/portals/${id}`, { method: 'DELETE' });
+          await loadViews('portals');
+          renderPortalViewsMenu();
+        } catch (_) {}
+      });
+    });
   }
 
   function startPortalsPoll() {
@@ -3181,6 +6124,21 @@
     });
     tbody.innerHTML = '';
     tbody.appendChild(frag);
+
+    // Apply column visibility
+    const portalColumns = [
+      { key: 'id', label: '#' },
+      { key: 'location', label: 'Location' },
+      { key: 'name', label: 'Portal' },
+      { key: 'url', label: 'URL' },
+      { key: 'status', label: 'Status' },
+      { key: 'http', label: 'HTTP' },
+      { key: 'responseTime', label: 'Response Time' },
+      { key: 'lastChecked', label: 'Last Checked' },
+      { key: 'history', label: 'History' },
+      { key: 'actions', label: 'Actions' },
+    ];
+    applyColumnVisibility('portals', 'portal-table', portalColumns);
   }
 
   function buildPortalStatusBadge(p) {
@@ -3248,7 +6206,9 @@
     banner.classList.add('hidden');
   }
 
-  function populateSelectFromData(selectEl, values) {
+  // labelFn (optional) turns a raw value into what the option shows; the option's
+  // value stays raw so filtering and saved views keep working.
+  function populateSelectFromData(selectEl, values, labelFn) {
     const current = selectEl.value;
     const unique  = [...new Set(values.filter(Boolean))].sort();
     const first   = selectEl.options[0]; // "All …" option
@@ -3256,10 +6216,949 @@
     selectEl.appendChild(first);
     unique.forEach((v) => {
       const opt = document.createElement('option');
-      opt.value = v; opt.textContent = v;
+      opt.value = v; opt.textContent = labelFn ? labelFn(v) : v;
       selectEl.appendChild(opt);
     });
     if (unique.includes(current)) selectEl.value = current;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  //   Reporting
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  // Device fields available to any report (built-in or user-created) — used both
+  // for the built-in Offline Duration columns and the "New Report" column picker.
+  const DEVICE_FIELDS = [
+    { key: 'name', label: 'Name' },
+    { key: 'serial', label: 'Serial' },
+    { key: 'group', label: 'Group' },
+    { key: 'enrollmentTime', label: 'Enrolled', kind: 'date' },
+    { key: 'lastCheckIn', label: 'Last Check-in', kind: 'date' },
+    { key: 'offlineDurationMs', label: 'Offline For', kind: 'duration' },
+    { key: 'isDuplicateSerial', label: 'Duplicate?', kind: 'bool' },
+    { key: 'isOnline', label: 'Online?', kind: 'bool' },
+    { key: 'compliance', label: 'Compliance' },
+    { key: 'missingProfiles', label: 'Missing Profiles', kind: 'namelist' },
+    { key: 'missingAppPolicies', label: 'Missing App Policies', kind: 'namelist' },
+    { key: 'isStale', label: 'Stale', kind: 'bool' },
+    { key: 'fetchError', label: 'Fetch Error' },
+  ];
+
+  function deviceField(key) {
+    return DEVICE_FIELDS.find((f) => f.key === key) || { key, label: key };
+  }
+
+  // Columns actually rendered in the Profile & Policy Coverage table
+  // (#report-coverage-table). Kept separate from DEVICE_FIELDS because that
+  // report never shows the plain device table — see updateReportViewToggle().
+  const COVERAGE_COLUMNS = [
+    { key: 'name', label: 'Name' },
+    { key: 'kind', label: 'Kind' },
+    { key: 'scope', label: 'Scope' },
+    { key: 'appliedTo', label: 'Applied To' },
+    { key: 'expectedOn', label: 'Expected On' },
+    { key: 'missing', label: 'Missing' },
+    { key: 'pctOfExpected', label: '% of Expected' },
+  ];
+
+  // The Columns/Views controls must reflect whichever table is actually
+  // visible for the active report, not the report profile's device columns.
+  function activeColumnsConfig() {
+    return activeReportId === 'device-audit' ? COVERAGE_COLUMNS : reportColumns();
+  }
+
+  // Built-in report profiles. User-created reports (loaded from
+  // /api/custom-reports) are appended after them — each gets its own profile
+  // in the sidebar and its own independent state below.
+  const BUILTIN_PROFILES = [
+    {
+      id: 'offline-duration',
+      name: 'Offline Duration',
+      builtin: true,
+      endpoint: '/api/reports/offline-duration',
+      hint: 'Devices currently offline, sorted longest-offline first. Use this to find devices to reclaim or decommission.',
+      columns: ['name', 'serial', 'group', 'enrollmentTime', 'lastCheckIn', 'offlineDurationMs', 'isDuplicateSerial'].map(deviceField),
+    },
+    {
+      id: 'device-audit',
+      name: 'Profile & Policy Coverage',
+      builtin: true,
+      endpoint: '/api/reports/device-audit',
+      hint: 'How well each profile and app policy is applied across eligible devices, based on real group targeting rules.',
+      columns: ['name', 'group', 'lastCheckIn', 'missingProfiles', 'missingAppPolicies', 'isStale', 'fetchError'].map(deviceField),
+    },
+  ];
+
+  let customReports = [];
+
+  function reportProfiles() {
+    return [...BUILTIN_PROFILES, ...customReports.map((r) => ({
+      id: `custom-${r.id}`,
+      dbId: r.id,
+      name: r.name,
+      builtin: false,
+      endpoint: `/api/custom-reports/${r.id}/data`,
+      hint: 'Custom report.',
+      columns: (r.config.columns && r.config.columns.length ? r.config.columns : ['name']).map(deviceField),
+    }))];
+  }
+
+  function findProfile(id) {
+    return reportProfiles().find((p) => p.id === id);
+  }
+
+  let activeReportId = 'offline-duration';
+
+  // Per-profile state — switching profiles never resets another profile's
+  // sort/filter/column/view configuration, since each has its own entry here.
+  const reportState = new Map();
+
+  function activeState() {
+    if (!reportState.has(activeReportId)) {
+      reportState.set(activeReportId, {
+        loaded: false,
+        devices: [],
+        groupGaps: [],
+        sortKey: activeReportId === 'offline-duration' ? 'offlineDurationMs' : 'name',
+        sortDir: 'desc',
+        lastUpdatedText: '',
+        minDays: 0,
+        hidden: new Set(),
+        autoHidden: new Set(), // columns blank on every row right now (e.g. "Duplicate?" with no duplicates)
+        touched: new Set(),    // columns the user set by hand — never auto-hidden
+        views: [],
+        activeId: null,
+        coverage: [],
+        coverageView: false,
+        totalDevices: 0,
+      });
+    }
+    return reportState.get(activeReportId);
+  }
+
+  // Saved views/columns are scoped per report profile so they don't leak between report types.
+  function reportViewScope() {
+    return `report-${activeReportId}`;
+  }
+
+  function reportColumns() {
+    const profile = findProfile(activeReportId);
+    return profile ? profile.columns : [];
+  }
+
+  function filterReportDevices(devices) {
+    const state = activeState();
+    if (activeReportId !== 'offline-duration' || state.minDays <= 0) return devices;
+    const minMs = state.minDays * 86400000;
+    return devices.filter((d) => d.offlineDurationMs != null && d.offlineDurationMs >= minMs);
+  }
+
+  function fmtReportDate(iso) {
+    if (!iso) return 'Unknown';
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? 'Unknown' : d.toLocaleString();
+  }
+
+  function reportCellHtml(col, d) {
+    switch (col.kind) {
+      case 'date':     return whenHtml(d[col.key]);
+      case 'duration':  return esc(d.offlineDurationLabel || '—');
+      case 'bool':      return col.key === 'isDuplicateSerial'
+        ? (d.isDuplicateSerial ? '<span class="badge badge--compliance-fail">Duplicate</span>' : '')
+        : (d[col.key] ? 'Yes' : 'No');
+      case 'namelist': {
+        const names = d[col.key];
+        if (!Array.isArray(names) || !names.length) return '—';
+        return names.map((n) => `<span class="badge badge--compliance-fail">${esc(n)}</span>`).join(' ');
+      }
+      default:          return esc(d[col.key]) || '—';
+    }
+  }
+
+  function reportCellPlain(col, d) {
+    switch (col.kind) {
+      case 'date':      return csvDateTime(d[col.key]);
+      case 'duration':  return d.offlineDurationLabel || '';
+      case 'bool':      return d[col.key] ? 'Yes' : 'No';
+      case 'namelist':  return Array.isArray(d[col.key]) ? d[col.key].join('; ') : '';
+      default:          return d[col.key] ?? '';
+    }
+  }
+
+  function sortReportDevices(devices) {
+    const { sortKey, sortDir } = activeState();
+    const dir = sortDir === 'asc' ? 1 : -1;
+    return [...devices].sort((a, b) => {
+      const av = a[sortKey];
+      const bv = b[sortKey];
+      if (av == null && bv == null) return 0;
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir;
+      return String(av).localeCompare(String(bv)) * dir;
+    });
+  }
+
+  function renderReportTableHead() {
+    const head = document.getElementById('report-table-head');
+    if (!head) return;
+    head.innerHTML = `<tr>${reportColumns().map((col) => `
+      <th data-sort-report="${col.key}">${esc(col.label)} <span class="sort-icon">↕</span></th>
+    `).join('')}</tr>`;
+    head.querySelectorAll('th[data-sort-report]').forEach((th) => {
+      th.addEventListener('click', () => {
+        const key = th.dataset.sortReport;
+        const state = activeState();
+        if (state.sortKey === key) {
+          state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+        } else {
+          state.sortKey = key;
+          state.sortDir = 'desc';
+        }
+        renderReportTable();
+      });
+    });
+  }
+
+  function renderReportTable() {
+    const table    = document.getElementById('report-table');
+    const body     = document.getElementById('report-table-body');
+    const noResult = document.getElementById('report-no-results');
+    const rowCount = document.getElementById('report-row-count');
+    const state    = activeState();
+    const cols     = reportColumns();
+    const sorted   = sortReportDevices(filterReportDevices(state.devices));
+
+    if (sorted.length === 0) {
+      noResult.classList.remove('hidden');
+      table.style.display = 'none';
+    } else {
+      noResult.classList.add('hidden');
+      table.style.display = '';
+    }
+    rowCount.textContent = state.minDays > 0
+      ? `Showing ${sorted.length} of ${state.devices.length} offline devices (offline ${state.minDays}+ day${state.minDays === 1 ? '' : 's'})`
+      : `Showing ${sorted.length} device${sorted.length === 1 ? '' : 's'}`;
+
+    body.innerHTML = sorted.map((d) => `
+      <tr>${cols.map((col) => `<td>${reportCellHtml(col, d)}</td>`).join('')}</tr>
+    `).join('');
+
+    // Hide columns that are blank on every row; they return as soon as one row has a value.
+    // (Not for Profile & Policy Coverage, which draws its own table with its own columns.)
+    const blank = new Set(sorted.length && activeReportId !== 'device-audit'
+      ? cols.filter((col) => sorted.every((d) => reportCellBlank(col, d))).map((col) => col.key)
+      : []);
+    const same = blank.size === state.autoHidden.size && [...blank].every((k) => state.autoHidden.has(k));
+    if (!same) {
+      state.autoHidden = blank;
+      renderReportColumnsList();
+      applyReportColumnVisibility();
+    }
+  }
+
+  function reportCellBlank(col, d) {
+    const html = reportCellHtml(col, d);
+    return html === '' || html === '—';
+  }
+
+  // A report column is hidden if the user hid it, or if it is blank everywhere
+  // and the user hasn't explicitly turned it back on.
+  function reportColumnHidden(state, key) {
+    return state.hidden.has(key) || (state.autoHidden.has(key) && !state.touched.has(key));
+  }
+
+  // Rolls flagged devices up by Group so a systemic gap (e.g. a whole group
+  // missing one policy) is visible as one line instead of N separate device rows.
+  function renderGroupGaps() {
+    const el = document.getElementById('report-group-gaps');
+    if (!el) return;
+    const gaps = (activeState().groupGaps || []).slice(0, 20);
+    if (activeReportId !== 'device-audit' || !gaps.length) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    el.classList.remove('hidden');
+    el.innerHTML = `
+      <div style="font-weight:600;margin-bottom:6px;">Gaps by Group</div>
+      <div style="display:flex;flex-direction:column;gap:4px;">
+        ${gaps.map((g) => {
+          const pct = g.totalInGroup ? Math.round((g.missingCount / g.totalInGroup) * 100) : 0;
+          return `<div style="display:flex;align-items:center;gap:8px;">
+            <span class="badge badge--compliance-fail">${esc(g.kind)}</span>
+            <strong>${esc(g.name)}</strong>
+            <span style="color:var(--text-muted,#888);">missing on ${g.missingCount}/${g.totalInGroup} (${pct}%) in <em>${esc(g.group)}</em></span>
+          </div>`;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  async function fetchReport(id) {
+    const profile = findProfile(id);
+    if (!profile) return;
+    const body = document.getElementById('report-table-body');
+    body.innerHTML = `<tr class="table-placeholder"><td colspan="${reportColumns().length}">Loading report&hellip;</td></tr>`;
+    try {
+      const res  = await fetch(profile.endpoint);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      const state = activeState();
+      state.devices = data.devices || [];
+      state.groupGaps = data.groupGaps || [];
+      state.coverage = data.coverage || [];
+      state.totalDevices = data.totalDevices || 0;
+      state.loaded  = true;
+      state.lastUpdatedText = new Date().toLocaleTimeString();
+      renderReportTable();
+      renderGroupGaps();
+      renderCoverageTable();
+      if (activeTab === 'reporting') elLastUpdated.textContent = state.lastUpdatedText;
+    } catch (e) {
+      body.innerHTML = `<tr class="table-placeholder"><td colspan="${reportColumns().length}">Error: ${esc(e.message)}</td></tr>`;
+    }
+  }
+
+  function loadReportIfNeeded() {
+    if (activeState().loaded) return;
+    fetchReport(activeReportId);
+  }
+
+  // Profile & Policy Coverage always shows the Coverage view; every other
+  // report profile (Offline Duration, custom reports) shows the plain device
+  // table. There's no user-facing toggle — it's determined by the profile.
+  function updateReportViewToggle() {
+    const isDeviceAudit = activeReportId === 'device-audit';
+    document.getElementById('report-devices-view').classList.toggle('hidden', isDeviceAudit);
+    document.getElementById('report-coverage-view').classList.toggle('hidden', !isDeviceAudit);
+    const csvBtn = document.getElementById('report-csv-btn');
+    csvBtn.title = isDeviceAudit ? 'Export coverage to CSV' : 'Export to CSV';
+    csvBtn.textContent = 'Export CSV';
+    if (isDeviceAudit) renderCoverageTable();
+  }
+
+  // Coverage rows track their own expand state per report profile so re-renders
+  // (e.g. after a refresh) don't collapse whatever the user had open.
+  function coverageExpandedSet() {
+    const state = activeState();
+    if (!state.coverageExpanded) state.coverageExpanded = new Set();
+    return state.coverageExpanded;
+  }
+
+  // Tracks which out-of-scope group rows have their "has it anyway" device
+  // list expanded, keyed separately from coverageExpandedSet() since a
+  // profile's excluded-group rows nest inside its own expand state.
+  function coverageExcludedExpandedSet() {
+    const state = activeState();
+    if (!state.coverageExcludedExpanded) state.coverageExcludedExpanded = new Set();
+    return state.coverageExcludedExpanded;
+  }
+
+  // Tracks which in-scope group rows have their "has it assigned" device
+  // list expanded — separate from coverageExcludedExpandedSet() (that one's
+  // for out-of-scope group rows).
+  function coverageActualExpandedSet() {
+    const state = activeState();
+    if (!state.coverageActualExpanded) state.coverageActualExpanded = new Set();
+    return state.coverageActualExpanded;
+  }
+
+  // Renders a device-name list as a wrapping grid of small tags instead of
+  // one long comma-separated string — the latter is unreadable once a group
+  // has more than a handful of devices.
+  function deviceTags(devices) {
+    if (!devices || !devices.length) return '—';
+    return `<div class="device-tag-list">${devices.map((d) => `<button type="button" class="device-tag" data-device-id="${esc(d.id)}" data-device-name="${esc(d.name)}" title="View device details">${esc(d.name)}</button>`).join('')}</div>`;
+  }
+
+  function renderCoverageTable() {
+    const body = document.getElementById('report-coverage-table-body');
+    const noResult = document.getElementById('report-coverage-no-results');
+    const table = document.getElementById('report-coverage-table');
+    if (!body) return;
+    const coverage = [...(activeState().coverage || [])].sort((a, b) => b.totalMissing - a.totalMissing || (b.globalPct ?? -1) - (a.globalPct ?? -1));
+    const expanded = coverageExpandedSet();
+    const excludedExpanded = coverageExcludedExpandedSet();
+    const actualExpanded = coverageActualExpandedSet();
+
+    if (coverage.length === 0) {
+      // This report takes several seconds to build, so say so instead of "none found".
+      noResult.textContent = activeState().loaded ? 'No profiles or app policies found.' : 'Loading coverage…';
+      noResult.classList.remove('hidden');
+      table.style.display = 'none';
+      body.innerHTML = '';
+      return;
+    }
+    noResult.classList.add('hidden');
+    table.style.display = '';
+
+    body.innerHTML = coverage.map((c) => {
+      const key = `${c.kind}||${c.name}`;
+      const isOpen = expanded.has(key);
+      const missingCell = c.isDriftUntargeted
+        ? '<span class="badge badge--compliance-fail">Never targeted</span>'
+        : (c.totalMissing > 0
+          ? `<span class="badge badge--compliance-fail">${c.totalMissing}</span>`
+          : '<span class="badge badge--compliance-ok">0</span>');
+
+      // Groups arrive sorted group-first (see server.js), so consecutive rows
+      // sharing a group are shown as one visual block: the group name prints
+      // once and each row underneath shows just its distinct model.
+      let lastDetailGroup = null;
+      const detailRows = c.groups.map((g) => {
+        const actKey = `${key}||${g.group}||${g.model}`;
+        const actOpen = actualExpanded.has(actKey);
+        const actualRow = g.actualCount
+          ? `<tr class="coverage-detail-row ${actOpen ? '' : 'hidden'}" data-actual-detail="${esc(actKey)}">
+              <td></td>
+              <td colspan="6"><strong>Has it assigned:</strong>${deviceTags(g.actualDevices)}</td>
+            </tr>`
+          : '';
+        const showGroup = g.group !== lastDetailGroup;
+        lastDetailGroup = g.group;
+        return `<tr>
+          <td>${g.actualCount ? `<button type="button" class="coverage-expand-btn" data-actual-toggle="${esc(actKey)}" aria-expanded="${actOpen}">${actOpen ? '▾' : '▸'}</button>` : ''}</td>
+          <td>${showGroup ? esc(g.group) : ''}</td>
+          <td>${esc(g.model)}</td>
+          <td>${g.actualCount}/${g.expectedCount || g.actualCount}</td>
+          <td>${g.missingCount > 0 ? `<span class="badge badge--compliance-fail">${g.missingCount}</span>` : '0'}</td>
+          <td>${deviceTags(g.missingDevices)}</td>
+          <td>${deviceTags(g.extraDevices)}</td>
+        </tr>
+        ${actualRow}`;
+      }).join('');
+
+      let lastExcludedGroup = null;
+      const excludedRows = (c.excludedGroups || []).map((g) => {
+        const exKey = `${key}||${g.group}||${g.model}`;
+        const exOpen = excludedExpanded.has(exKey);
+        const hasItRow = g.extraCount
+          ? `<tr class="coverage-detail-row ${exOpen ? '' : 'hidden'}" data-excluded-detail="${esc(exKey)}">
+              <td></td>
+              <td colspan="3"><strong>Has it despite being out of scope:</strong>${deviceTags(g.extraDevices)}</td>
+            </tr>`
+          : '';
+        const showGroup = g.group !== lastExcludedGroup;
+        lastExcludedGroup = g.group;
+        return `<tr>
+            <td>${g.extraCount ? `<button type="button" class="coverage-expand-btn" data-excluded-toggle="${esc(exKey)}" aria-expanded="${exOpen}">${exOpen ? '▾' : '▸'}</button>` : ''}</td>
+            <td>${showGroup ? esc(g.group) : ''}</td>
+            <td>${esc(g.model)}</td>
+            <td>${g.count}</td>
+            <td>${g.extraCount ? `<span class="badge badge--compliance-fail">${g.extraCount}</span>` : '—'}</td>
+          </tr>
+          ${hasItRow}`;
+      }).join('');
+      const excludedNote = c.totalExcluded > 0 || c.excludedGroups.length
+        ? `<details class="coverage-note">
+            <summary>Out of scope (${c.totalExcluded} across ${c.excludedGroups.length} group${c.excludedGroups.length === 1 ? '' : 's'})</summary>
+            <div class="coverage-note-body">
+              <table class="printer-table coverage-group-detail">
+                <thead><tr><th></th><th>Group</th><th>Model</th><th>Out of Scope</th><th>Has It Anyway</th></tr></thead>
+                <tbody>${excludedRows}</tbody>
+              </table>
+            </div>
+          </details>`
+        : '';
+      const extraNote = c.totalExtra > 0
+        ? `<p class="coverage-note-inline">Applied outside expected scope (${c.totalExtra}) — installed on devices MobiControl's targeting rule doesn't currently reach; not counted as a gap.</p>`
+        : '';
+
+      return `<tr class="coverage-row" data-coverage-key="${esc(key)}">
+        <td><button type="button" class="coverage-expand-btn" data-coverage-toggle="${esc(key)}" aria-expanded="${isOpen}">${isOpen ? '▾' : '▸'}</button></td>
+        <td>${esc(c.name)}</td>
+        <td>${esc(c.kind)}</td>
+        <td><span class="badge badge--platform-other">${esc(c.scope)}</span></td>
+        <td>${c.totalActual}/${c.totalExpected} (${esc(c.scope)})</td>
+        <td>${c.totalExpected}</td>
+        <td>${missingCell}</td>
+        <td>${c.globalPct === null ? '—' : `${c.globalPct}%`}</td>
+      </tr>
+      <tr class="coverage-detail-row ${isOpen ? '' : 'hidden'}" data-coverage-detail="${esc(key)}">
+        <td></td>
+        <td colspan="7">
+          ${excludedNote}
+          ${extraNote}
+          ${c.groups.length ? `<table class="printer-table coverage-group-detail">
+            <thead><tr><th></th><th>Group</th><th>Model</th><th>Has It / Expected</th><th>Missing</th><th>Missing Devices</th><th>Extra (Out of Scope)</th></tr></thead>
+            <tbody>${detailRows}</tbody>
+          </table>` : '<em>No devices in scope for this item.</em>'}
+        </td>
+      </tr>`;
+    }).join('');
+
+    body.querySelectorAll('[data-actual-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const actKey = btn.dataset.actualToggle;
+        if (actualExpanded.has(actKey)) actualExpanded.delete(actKey); else actualExpanded.add(actKey);
+        renderCoverageTable();
+      });
+    });
+    body.querySelectorAll('[data-excluded-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const exKey = btn.dataset.excludedToggle;
+        if (excludedExpanded.has(exKey)) excludedExpanded.delete(exKey); else excludedExpanded.add(exKey);
+        renderCoverageTable();
+      });
+    });
+    body.querySelectorAll('[data-coverage-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.coverageToggle;
+        if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
+        renderCoverageTable();
+      });
+    });
+    body.querySelectorAll('.device-tag[data-device-id]').forEach((tag) => {
+      tag.addEventListener('click', () => openDeviceDetailModal(tag.dataset.deviceId, tag.dataset.deviceName));
+    });
+  }
+
+  function exportCoverageCsv() {
+    const coverage = [...(activeState().coverage || [])].sort((a, b) => b.totalMissing - a.totalMissing || (b.globalPct ?? -1) - (a.globalPct ?? -1));
+    const headers = ['Name', 'Kind', 'Scope', 'Group', 'Model', 'Has It', 'Expected Here', 'Missing', 'Missing Devices', 'Extra (Out of Scope)', 'Extra Devices', '% of Expected', 'Config Drift', 'Excluded Count', 'Excluded Devices'];
+    const rows = [];
+    coverage.forEach((c) => {
+      const pct = c.globalPct === null ? '' : c.globalPct;
+      const excludedCount = c.totalExcluded || 0;
+      const excludedDevices = (c.excludedGroups || []).flatMap((g) => g.devices).map((d) => d.name).join('; ');
+      if (!c.groups.length) {
+        rows.push([c.name, c.kind, c.scope, '', '', 0, 0, 0, '', 0, '', pct, c.isDriftUntargeted ? 'Yes' : 'No', excludedCount, excludedDevices]);
+        return;
+      }
+      c.groups.forEach((g) => {
+        rows.push([c.name, c.kind, c.scope, g.group, g.model, g.actualCount, g.expectedCount, g.missingCount, g.missingDevices.map((d) => d.name).join('; '), g.extraCount || 0, (g.extraDevices || []).map((d) => d.name).join('; '), pct, c.isDriftUntargeted ? 'Yes' : 'No', excludedCount, excludedDevices]);
+      });
+    });
+    downloadCsvData(exportFileName('mobicontrol-coverage', []), headers, rows);
+  }
+
+  function renderReportColumnsList() {
+    const list = document.getElementById('report-columns-list');
+    if (!list) return;
+    const state = activeState();
+    list.innerHTML = activeColumnsConfig().map((col) => {
+      const isHidden = reportColumnHidden(state, col.key);
+      return `
+        <label class="tab-dropdown-item" style="display:flex;align-items:center;gap:8px;padding:4px 8px;">
+          <input type="checkbox" class="col-toggle" data-col="${col.key}" ${!isHidden ? 'checked' : ''} style="cursor:pointer;" />
+          <span style="cursor:pointer;flex:1;">${col.label}</span>
+        </label>
+      `;
+    }).join('');
+    list.querySelectorAll('.col-toggle').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        if (cb.checked) state.hidden.delete(cb.dataset.col);
+        else state.hidden.add(cb.dataset.col);
+        state.touched.add(cb.dataset.col);
+        applyReportColumnVisibility();
+      });
+    });
+  }
+
+  function applyReportColumnVisibility() {
+    const style = document.getElementById('report-col-visibility');
+    if (style) style.remove();
+    const state = activeState();
+    const isCoverage = activeReportId === 'device-audit';
+    const cols = activeColumnsConfig();
+    // The coverage table has a leading expand-toggle column that isn't in
+    // COVERAGE_COLUMNS, so every column index shifts right by one there.
+    // Each expanded row embeds its own <table> (group/excluded breakdown)
+    // inside a colspan cell — a plain descendant selector would reach into
+    // those nested tables' headers too (same nth-child position, wrong
+    // table), hiding a header with no matching data cell hidden underneath.
+    // "> thead"/"> tbody" (direct-child) keeps this scoped to the outer
+    // table only; .coverage-row further excludes the outer table's own
+    // detail/excluded rows, which use a colspan layout, not one cell per column.
+    const tableSel  = isCoverage ? '#report-coverage-table' : '#report-table';
+    const headSel    = `${tableSel} > thead > tr > th`;
+    const bodyRowSel = isCoverage ? `${tableSel} > tbody > tr.coverage-row` : `${tableSel} > tbody > tr`;
+    const offset = isCoverage ? 1 : 0;
+    const rules = cols
+      .map((col, idx) => {
+        if (!reportColumnHidden(state, col.key)) return null;
+        const n = idx + 1 + offset;
+        return `${headSel}:nth-child(${n}), ${bodyRowSel} > td:nth-child(${n}) { display: none; }`;
+      })
+      .filter(Boolean)
+      .join('\n');
+    if (!rules) return;
+    const newStyle = document.createElement('style');
+    newStyle.id = 'report-col-visibility';
+    newStyle.textContent = rules;
+    document.head.appendChild(newStyle);
+  }
+
+  async function loadReportViews() {
+    const state = activeState();
+    try {
+      const res = await fetch(`/api/views/${reportViewScope()}`);
+      const data = await res.json();
+      state.views = data.views || [];
+    } catch (_) {
+      state.views = [];
+    }
+  }
+
+  function applyReportView(view) {
+    const minDaysPreset = document.getElementById('report-min-days-preset');
+    const minDaysCustom = document.getElementById('report-min-days-custom');
+    const state = activeState();
+
+    if (view) {
+      state.minDays  = Number(view.config.minDays) || 0;
+      state.sortKey  = view.config.sortKey || state.sortKey;
+      state.sortDir  = view.config.sortDir || 'desc';
+      state.hidden   = new Set(view.config.hiddenCols || []);
+      // A saved view's columns are shown exactly as saved, with no auto-hiding.
+      state.touched  = new Set(activeColumnsConfig().map((c) => c.key));
+      state.activeId = String(view.id);
+    } else {
+      state.minDays  = 0;
+      state.sortKey  = activeReportId === 'offline-duration' ? 'offlineDurationMs' : 'name';
+      state.sortDir  = 'desc';
+      state.hidden   = new Set();
+      state.touched  = new Set();
+      state.activeId = null;
+    }
+
+    if (minDaysPreset) {
+      const presetVal = String(state.minDays);
+      const hasOption = [...minDaysPreset.options].some((o) => o.value === presetVal);
+      if (hasOption) {
+        minDaysPreset.value = presetVal;
+        minDaysCustom.classList.add('hidden');
+      } else {
+        minDaysPreset.value = 'custom';
+        minDaysCustom.value = state.minDays;
+        minDaysCustom.classList.remove('hidden');
+      }
+    }
+
+    renderReportColumnsList();
+    applyReportColumnVisibility();
+    renderReportViewsMenu();
+    renderReportTable();
+    document.getElementById('report-views-dropdown').classList.add('hidden');
+  }
+
+  async function saveReportView() {
+    const name = window.prompt('Name this view:');
+    if (!name || !name.trim()) return;
+    const state = activeState();
+    try {
+      const res = await fetch(`/api/views/${reportViewScope()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: name.trim(),
+          config: {
+            minDays: state.minDays,
+            sortKey: state.sortKey,
+            sortDir: state.sortDir,
+            hiddenCols: [...state.hidden],
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to save');
+      await loadReportViews();
+      renderReportViewsMenu();
+    } catch (e) {
+      alert('Could not save view: ' + e.message);
+    }
+  }
+
+  function renderReportViewsMenu() {
+    const list = document.getElementById('report-views-list');
+    if (!list) return;
+    const state = activeState();
+
+    const activeView = state.views.find((v) => String(v.id) === state.activeId);
+    const btn = document.getElementById('report-views-btn');
+    if (btn) {
+      btn.innerHTML = activeView
+        ? `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:4px;vertical-align:middle;"></span>View: ${esc(activeView.name)} <span class="tab-chevron">▾</span>`
+        : `Views <span class="tab-chevron">▾</span>`;
+    }
+
+    const defaultRow = `
+      <button type="button" class="tab-dropdown-item ${state.activeId === null ? 'tab-dropdown-item--active' : ''}" data-report-view-default>
+        <span class="tab-dropdown-item-dot"></span>Default (all columns)
+      </button>`;
+
+    if (!state.views.length) {
+      list.innerHTML = defaultRow + '<div class="tab-dropdown-empty">No saved views yet</div>';
+    } else {
+      list.innerHTML = defaultRow + state.views.map((v) => `
+        <div class="tab-dropdown-view-row">
+          <button type="button" class="tab-dropdown-item ${state.activeId === String(v.id) ? 'tab-dropdown-item--active' : ''}" data-report-view-id="${v.id}">
+            <span class="tab-dropdown-item-dot"></span>${esc(v.name)}
+          </button>
+          <button type="button" class="tab-dropdown-view-delete" data-report-view-delete="${v.id}" title="Delete view">✕</button>
+        </div>
+      `).join('');
+    }
+
+    const defaultBtn = list.querySelector('[data-report-view-default]');
+    if (defaultBtn) defaultBtn.addEventListener('click', () => applyReportView(null));
+
+    list.querySelectorAll('[data-report-view-id]').forEach((btn2) => {
+      btn2.addEventListener('click', () => {
+        const view = state.views.find((v) => String(v.id) === btn2.dataset.reportViewId);
+        if (view) applyReportView(view);
+      });
+    });
+
+    list.querySelectorAll('[data-report-view-delete]').forEach((btn2) => {
+      btn2.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = btn2.dataset.reportViewDelete;
+        if (state.activeId === String(id)) state.activeId = null;
+        try {
+          await fetch(`/api/views/${reportViewScope()}/${id}`, { method: 'DELETE' });
+          await loadReportViews();
+          renderReportViewsMenu();
+        } catch (_) {}
+      });
+    });
+
+    const divider = document.createElement('div');
+    divider.className = 'tab-dropdown-divider';
+    list.appendChild(divider);
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'tab-dropdown-item';
+    saveBtn.textContent = 'Save current view';
+    saveBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      saveReportView();
+    });
+    list.appendChild(saveBtn);
+  }
+
+  // ─── Report profile sidebar ────────────────────────────────────────────────
+
+  async function loadCustomReports() {
+    try {
+      const res  = await fetch('/api/custom-reports');
+      const data = await res.json();
+      customReports = data.reports || [];
+    } catch (_) {
+      customReports = [];
+    }
+  }
+
+  function renderReportProfileList() {
+    const list = document.getElementById('report-profile-items');
+    if (!list) return;
+    list.innerHTML = reportProfiles().map((p) => `
+      <div class="report-profile-item ${p.id === activeReportId ? 'report-profile-item--active' : ''}" data-report-profile="${p.id}">
+        <span class="report-profile-item-name">${esc(p.name)}</span>
+        ${p.builtin ? '' : `<button type="button" class="report-profile-item-delete" data-report-profile-delete="${p.dbId}" title="Delete report">✕</button>`}
+      </div>
+    `).join('');
+
+    list.querySelectorAll('[data-report-profile]').forEach((row) => {
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('[data-report-profile-delete]')) return;
+        selectReportProfile(row.dataset.reportProfile);
+      });
+    });
+
+    list.querySelectorAll('[data-report-profile-delete]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!window.confirm('Delete this report?')) return;
+        const dbId = btn.dataset.reportProfileDelete;
+        const deletedProfileId = `custom-${dbId}`;
+        try {
+          await fetch(`/api/custom-reports/${dbId}`, { method: 'DELETE' });
+        } catch (_) {}
+        reportState.delete(deletedProfileId);
+        await loadCustomReports();
+        if (activeReportId === deletedProfileId) {
+          await selectReportProfile('offline-duration');
+        } else {
+          renderReportProfileList();
+        }
+      });
+    });
+  }
+
+  async function selectReportProfile(id) {
+    activeReportId = id;
+    const profile = findProfile(id);
+    document.getElementById('report-hint').textContent = profile ? profile.hint : '';
+    document.getElementById('report-min-days-group').classList.toggle('hidden', id !== 'offline-duration');
+    renderReportProfileList();
+    renderReportTableHead();
+    renderReportColumnsList();
+    applyReportColumnVisibility();
+    await loadReportViews();
+    renderReportViewsMenu();
+    updateReportViewToggle();
+    loadReportIfNeeded();
+    renderReportTable();
+    renderGroupGaps();
+    renderCoverageTable();
+
+    const minDaysPreset = document.getElementById('report-min-days-preset');
+    const minDaysCustom = document.getElementById('report-min-days-custom');
+    const presetVal = String(activeState().minDays);
+    const hasOption = [...minDaysPreset.options].some((o) => o.value === presetVal);
+    if (hasOption) { minDaysPreset.value = presetVal; minDaysCustom.classList.add('hidden'); }
+    else { minDaysPreset.value = 'custom'; minDaysCustom.value = activeState().minDays; minDaysCustom.classList.remove('hidden'); }
+  }
+
+  // ─── New Report builder modal ──────────────────────────────────────────────
+
+  function renderReportBuilderColumns() {
+    const box = document.getElementById('report-builder-columns');
+    box.innerHTML = DEVICE_FIELDS.map((f) => `
+      <label style="display:flex;align-items:center;gap:6px;font-weight:normal;font-size:0.82rem;">
+        <input type="checkbox" class="report-builder-col" value="${f.key}" />
+        ${esc(f.label)}
+      </label>
+    `).join('');
+  }
+
+  function addReportBuilderFilterRow() {
+    const wrap = document.getElementById('report-builder-filters');
+    const row = document.createElement('div');
+    row.className = 'report-builder-filter-row';
+    row.innerHTML = `
+      <select class="filter-select report-builder-filter-field">
+        ${DEVICE_FIELDS.map((f) => `<option value="${f.key}">${esc(f.label)}</option>`).join('')}
+      </select>
+      <select class="filter-select report-builder-filter-op">
+        <option value="equals">Equals</option>
+        <option value="contains">Contains</option>
+        <option value="gt">Greater than</option>
+        <option value="lt">Less than</option>
+        <option value="isTrue">Is true</option>
+        <option value="isFalse">Is false</option>
+      </select>
+      <input type="text" class="filter-select report-builder-filter-value" placeholder="Value" />
+      <button type="button" class="report-profile-item-delete" title="Remove filter">✕</button>
+    `;
+    row.querySelector('.report-builder-filter-op').addEventListener('change', (e) => {
+      const valInput = row.querySelector('.report-builder-filter-value');
+      valInput.classList.toggle('hidden', ['isTrue', 'isFalse'].includes(e.target.value));
+    });
+    row.querySelector('button').addEventListener('click', () => row.remove());
+    wrap.appendChild(row);
+  }
+
+  function openReportBuilder() {
+    document.getElementById('report-builder-name').value = '';
+    document.getElementById('report-builder-filters').innerHTML = '';
+    renderReportBuilderColumns();
+    document.getElementById('report-builder-modal').classList.remove('hidden');
+  }
+
+  function closeReportBuilder() {
+    document.getElementById('report-builder-modal').classList.add('hidden');
+  }
+
+  async function submitReportBuilder() {
+    const name = document.getElementById('report-builder-name').value.trim();
+    if (!name) { alert('Enter a report name.'); return; }
+    const columns = [...document.querySelectorAll('.report-builder-col:checked')].map((cb) => cb.value);
+    if (!columns.length) { alert('Select at least one column.'); return; }
+    const filters = [...document.querySelectorAll('.report-builder-filter-row')].map((row) => ({
+      field: row.querySelector('.report-builder-filter-field').value,
+      operator: row.querySelector('.report-builder-filter-op').value,
+      value: row.querySelector('.report-builder-filter-value').value,
+    }));
+
+    try {
+      const res = await fetch('/api/custom-reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, config: { columns, filters } }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to save report');
+      closeReportBuilder();
+      await loadCustomReports();
+      await selectReportProfile(`custom-${data.id}`);
+    } catch (e) {
+      alert('Could not save report: ' + e.message);
+    }
+  }
+
+  function initReportingTab() {
+    const csvBtn        = document.getElementById('report-csv-btn');
+    const minDaysPreset = document.getElementById('report-min-days-preset');
+    const minDaysCustom = document.getElementById('report-min-days-custom');
+
+    // The scope note explains that Expected/Missing track MobiControl's live
+    // targeting rule, not the whole fleet — easy to misread otherwise (see
+    // "100% of Expected" on a profile only targeted at a handful of devices).
+    // Dismissal persists across reloads via localStorage, same as other
+    // per-browser preferences in this app (e.g. TECH_NAME_KEY).
+    const SCOPE_NOTE_HIDDEN_KEY = 'coverageScopeNoteHidden';
+    const scopeNote = document.getElementById('coverage-scope-note');
+    const scopeNoteClose = document.getElementById('coverage-scope-note-close');
+    const scopeNoteReopen = document.getElementById('coverage-scope-note-reopen');
+    if (scopeNote && scopeNoteClose && scopeNoteReopen) {
+      const applyScopeNoteVisibility = (hidden) => {
+        scopeNote.classList.toggle('hidden', hidden);
+        scopeNoteReopen.classList.toggle('hidden', !hidden);
+      };
+      applyScopeNoteVisibility(localStorage.getItem(SCOPE_NOTE_HIDDEN_KEY) === 'true');
+      scopeNoteClose.addEventListener('click', () => {
+        localStorage.setItem(SCOPE_NOTE_HIDDEN_KEY, 'true');
+        applyScopeNoteVisibility(true);
+      });
+      scopeNoteReopen.addEventListener('click', () => {
+        localStorage.removeItem(SCOPE_NOTE_HIDDEN_KEY);
+        applyScopeNoteVisibility(false);
+      });
+    }
+
+    const saveViewBtn = document.getElementById('report-save-view-btn');
+    if (saveViewBtn) saveViewBtn.addEventListener('click', saveReportView);
+
+    minDaysPreset.addEventListener('change', () => {
+      const state = activeState();
+      if (minDaysPreset.value === 'custom') {
+        minDaysCustom.classList.remove('hidden');
+        minDaysCustom.focus();
+        state.minDays = Math.max(0, Number(minDaysCustom.value) || 0);
+      } else {
+        minDaysCustom.classList.add('hidden');
+        state.minDays = Number(minDaysPreset.value) || 0;
+      }
+      renderReportTable();
+    });
+
+    minDaysCustom.addEventListener('input', () => {
+      activeState().minDays = Math.max(0, Number(minDaysCustom.value) || 0);
+      renderReportTable();
+    });
+
+    csvBtn.addEventListener('click', () => {
+      if (activeReportId === 'device-audit') { exportCoverageCsv(); return; }
+      // Exports what is on screen: the filtered rows, in the sort shown, with the columns ticked in Columns.
+      const profile = findProfile(activeReportId);
+      const state   = activeState();
+      const cols    = reportColumns().filter((c) => !reportColumnHidden(state, c.key));
+      const sorted  = sortReportDevices(filterReportDevices(state.devices));
+      const base    = profile.builtin ? `mobicontrol-${profile.id}` : `mobicontrol-report-${profile.name}`;
+      const filters = [activeReportId === 'offline-duration' && state.minDays > 0 ? `${state.minDays}-plus-days` : ''];
+      downloadCsvData(exportFileName(base, filters), cols.map((c) => c.label), sorted.map((d) => cols.map((c) => reportCellPlain(c, d))));
+    });
+
+    document.getElementById('report-new-btn').addEventListener('click', openReportBuilder);
+    document.getElementById('report-builder-cancel').addEventListener('click', closeReportBuilder);
+    document.getElementById('report-builder-save').addEventListener('click', submitReportBuilder);
+    document.getElementById('report-builder-add-filter').addEventListener('click', addReportBuilderFilterRow);
+
+    loadCustomReports().then(() => selectReportProfile('offline-duration'));
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -3277,6 +7176,8 @@
     document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => switchTab(btn.dataset.tab));
     });
+
+    initReportingTab();
 
     // MobiControl grouped dropdown (Devices / Advanced Settings)
     const groupBtn      = document.getElementById('mobicontrol-group-btn');
@@ -3304,6 +7205,11 @@
       });
     });
 
+    document.querySelectorAll('[data-appmgmt-view]').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.appmgmtView));
+    });
+    initDeviceLists();
+
     document.addEventListener('click', (e) => {
       if (!groupDropdown.classList.contains('hidden') && !groupDropdown.contains(e.target) && e.target !== groupBtn) {
         closeMcDropdown();
@@ -3318,8 +7224,59 @@
     elRefreshBtn.addEventListener('click', () => {
       if (activeTab === 'connect')          refreshConnect();
       else if (activeTab === 'mobicontrol') refreshMc();
+      else if (activeTab === 'advsettings') fetchMcAdvConfig();
+      else if (activeTab === 'mcapps')      clearMcAppsCache().then(fetchMcApps);
+      else if (activeTab === 'apppolicies') clearMcAppsCache().then(fetchAppPoliciesList);
+      else if (activeTab === 'profiles')    fetchProfilesList();
+      else if (activeTab === 'reporting')   fetchReport(activeReportId);
       else if (activeTab === 'ping')        triggerPingRun();
       else if (activeTab === 'portals')     triggerPortalsRun();
+      // Forced: re-reads the fleet from SOTI, then the release list and comparison.
+      else if (activeTab === 'zebraupdates') loadZebraFleet(true);
+    });
+
+    // The header and tab strip stay pinned, so sticky table headers sit just below them.
+    const headerEl = document.querySelector('.header');
+    const tabStripEl = document.querySelector('.tab-strip');
+    const syncStickyOffsets = () => {
+      const root = document.documentElement.style;
+      root.setProperty('--header-h', headerEl.offsetHeight + 'px');
+      root.setProperty('--sticky-top', (headerEl.offsetHeight + tabStripEl.offsetHeight) + 'px');
+    };
+    syncStickyOffsets();
+    if (window.ResizeObserver) new ResizeObserver(syncStickyOffsets).observe(headerEl);
+    window.addEventListener('resize', syncStickyOffsets);
+
+    // Setup column dropdowns (connect, mobicontrol, portals, profiles, apppolicies, report only — mcapps uses setupDropdown in initMcApps)
+    ['connect', 'mobicontrol', 'portals', 'profiles', 'apppolicies', 'report'].forEach((scope) => {
+      const btn = document.getElementById(`${scope}-columns-btn`);
+      if (btn) btn.addEventListener('click', (e) => { e.stopPropagation(); toggleColumnDropdown(scope); });
+    });
+
+    // Setup views dropdowns
+    ['connect', 'mobicontrol', 'portals', 'profiles', 'apppolicies', 'report'].forEach((scope) => {
+      const btn = document.getElementById(`${scope}-views-btn`);
+      if (btn) btn.addEventListener('click', (e) => { e.stopPropagation(); toggleViewsDropdown(scope); });
+    });
+
+    // Close dropdowns when clicking elsewhere
+    document.addEventListener('click', (e) => {
+      ['connect', 'mobicontrol', 'portals', 'profiles', 'apppolicies', 'report'].forEach((scope) => {
+        const dropdown = document.getElementById(`${scope}-columns-dropdown`);
+        const btn = document.getElementById(`${scope}-columns-btn`);
+        if (dropdown && !dropdown.classList.contains('hidden') && !dropdown.contains(e.target) && e.target !== btn) {
+          dropdown.classList.add('hidden');
+          btn.setAttribute('aria-expanded', 'false');
+        }
+      });
+      ['connect', 'mobicontrol', 'portals', 'profiles', 'apppolicies', 'report'].forEach((scope) => {
+        const dropdown = document.getElementById(`${scope}-views-dropdown`);
+        const btn = document.getElementById(`${scope}-views-btn`);
+        if (dropdown && !dropdown.classList.contains('hidden') && !dropdown.contains(e.target) && e.target !== btn) {
+          dropdown.classList.add('hidden');
+          btn.setAttribute('aria-expanded', 'false');
+        }
+      });
     });
 
     initConnect();
@@ -3330,8 +7287,10 @@
     initPolicyLogsModal();
     initDeviceCompareModal();
     initConfigViewerModal();
+    initDeviceDetailModal();
     initProfilesList();
     initAppPoliciesList();
+    initZebraUpdates();
     initPing();
     initPortals();
   });

@@ -10,6 +10,15 @@ Displays all printers managed by SOTI Connect with status, battery, firmware, gr
 ### MobiControl
 Shows all MDM-enrolled devices from MobiControl with online/offline status, OS version, compliance state, last check-in, and assigned user. Filterable by platform, status, compliance, and group.
 
+### Zebra Updates (MobiControl menu)
+Read-only view of Zebra LifeGuard OS updates for the scan-gun fleet. **It never pushes or schedules an update.**
+- **Fleet devices** — every Zebra gun from MobiControl with its build, its model's target (the newest build running on that model), and on/behind status. View as a list, grouped by department (SOTI group), or grouped by build. Exports to CSV.
+- **Latest from Zebra** — newest LifeGuard release Zebra has published for each fleet model, read from zebra.com's public support-page download feed (checked at most every 6 hours, or on **Check now**). The last good result is kept in `data/zebra-catalog.json` and shown if zebra.com is unreachable.
+- **Compare versions** — pick any two builds to see every fix, new feature, and known-issue change between them.
+- **Releases** — each release's fixes and known issues, parsed from Zebra's release-notes PDFs. Releases found on zebra.com are listed automatically; others can be added by build ID.
+
+To support another Zebra model, add it to `ZEBRA_MODEL_PAGES` in `server.js` (SOTI model name, Zebra feed model name, support-page slug). Watched issue keywords live in `data/zebra-updates.json` (`knownIssues`).
+
 ### Readers
 Monitors Zebra FXR90 RFID readers by IP. Each host is checked via:
 - **ICMP ping** — latency and reachability
