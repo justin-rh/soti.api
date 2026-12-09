@@ -325,22 +325,38 @@ function sortDevices(devices) {
   });
 }
 
+// SOTI Connect returns at most 100 devices per call and reports the full count
+// in the `total-count` response header. Paging is via ?skip=&take= on the query
+// string (paging fields in the JSON body are ignored), so walk the pages.
 async function fetchDevices() {
   const token = await getToken();
+  const take = 100;
+  const all = [];
+  let skip = 0;
 
-  const res = await fetch(`${BASE_URL}/api/devices`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({}),
-  });
+  while (true) {
+    const res = await fetch(`${BASE_URL}/api/devices?skip=${skip}&take=${take}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
 
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`Devices fetch failed (${res.status}): ${text}`);
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`Devices fetch failed (${res.status}): ${text}`);
+    }
+
+    const raw  = await res.json();
+    const page = Array.isArray(raw) ? raw : [];
+    all.push(...page);
+
+    const total = parseInt(res.headers.get('total-count'), 10);
+    if (page.length === 0) break;
+    if (Number.isFinite(total) ? all.length >= total : page.length < take) break;
+    skip += page.length;
   }
 
-  const raw = await res.json();
-  return Array.isArray(raw) ? raw : [];
+  return all;
 }
 
 // ─── SOTI Connect poller & cache ──────────────────────────────────────────────
