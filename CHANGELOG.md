@@ -21,7 +21,7 @@ Notes: first push of the device tags, App Management and Zebra Updates work (see
 ### Justin Rhoda
 - SOTI Connect tab now lists every printer: the device fetch pages through the API's 100-device cap (#7)
 - watch-and-run.ps1: a failed `git pull` or `npm install` now leaves the current server running and logs the error, instead of restarting onto old code
-- watch-and-run.ps1: startup checks for node on PATH, missing node_modules and a missing .env; crashed node restarts within seconds instead of at the next poll; node is stopped when the script exits
+- watch-and-run.ps1: startup checks for node on PATH, missing node_modules and a missing .env; crashed node restarts within seconds instead of at the next poll, backing off up to 5 minutes (and logging node's last error lines) if it keeps crashing on startup; node is stopped on Ctrl+C
 - watch-and-run.ps1 `-Log` switch for unattended runs (Task Scheduler): script log plus node stdout/stderr under `logs/`
 - package.json: `allowScripts` approves better-sqlite3's install script, which npm 12 (Node 26) blocks by default
 

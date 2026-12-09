@@ -3,7 +3,8 @@
 # (fast-forward only), npm installs when package.json/package-lock.json changed,
 # and restarts node. If the pull or npm install fails, the current server keeps
 # running and the error is logged; nothing is restarted onto half-updated code.
-# Also restarts node within a few seconds if the process dies on its own.
+# Also restarts node within a few seconds if the process dies on its own, backing
+# off (up to 5 minutes) if it keeps dying right after starting.
 #
 # Usage: leave this running in the console window instead of `node server.js` / `npm start`.
 #   powershell -File watch-and-run.ps1
@@ -47,6 +48,8 @@ function Move-OldLog([string]$Name) {
 
 function Start-Server {
     Write-Log "Starting node server.js..." 'Cyan'
+    $script:serverStartedAt = Get-Date
+    $script:nextRestart     = $null
     $startArgs = @{
         FilePath         = 'node'
         ArgumentList     = 'server.js'
@@ -94,6 +97,15 @@ $nodeProcess    = $null
 $pendingInstall = $false   # npm install failed after a pull; retry next poll
 $lastFailedHead = $null    # remote head whose pull already failed (log it once)
 
+# Crash restarts back off when node keeps dying right after starting (e.g. the
+# port is still held by an old node): 5s, 10s, 20s, ... capped at 5 minutes.
+# A run that stayed up for a minute or more resets the delay to 5s.
+$minRestartDelay = 5
+$maxRestartDelay = 300
+$restartDelay    = $minRestartDelay
+$serverStartedAt = $null
+$nextRestart     = $null
+
 try {
     $nodeProcess = Start-Server
     $nextPoll = (Get-Date).AddSeconds($PollSeconds)
@@ -102,9 +114,22 @@ try {
         Start-Sleep -Seconds 5
 
         if ($nodeProcess.HasExited) {
-            $code = if ($null -ne $nodeProcess.ExitCode) { " (exit code $($nodeProcess.ExitCode))" } else { '' }
-            Write-Log "node process exited unexpectedly$code, restarting..." 'Yellow'
-            $nodeProcess = Start-Server
+            if ($null -eq $nextRestart) {
+                $uptime = ((Get-Date) - $serverStartedAt).TotalSeconds
+                if ($uptime -ge 60) { $restartDelay = $minRestartDelay }
+                $code = if ($null -ne $nodeProcess.ExitCode) { " (exit code $($nodeProcess.ExitCode))" } else { '' }
+                Write-Log "node process exited unexpectedly$code after $([int]$uptime)s; restarting in $($restartDelay)s." 'Yellow'
+                # Log the end of node's error output now: the next start rotates it to node-error.prev.log.
+                $errLog = Join-Path $logDir 'node-error.log'
+                if ($Log -and (Test-Path $errLog)) {
+                    Get-Content $errLog -Tail 5 | ForEach-Object { Write-Log "  node-error> $_" }
+                }
+                $nextRestart  = (Get-Date).AddSeconds($restartDelay)
+                $restartDelay = [Math]::Min($restartDelay * 2, $maxRestartDelay)
+            }
+            elseif ((Get-Date) -ge $nextRestart) {
+                $nodeProcess = Start-Server
+            }
         }
 
         if ((Get-Date) -lt $nextPoll) { continue }
@@ -165,6 +190,7 @@ try {
     }
 }
 finally {
-    # Ctrl+C or the task being stopped: don't leave node running on the port.
+    # Ctrl+C: don't leave node running on the port. This does not run when the
+    # script is force-killed (e.g. Stop-ScheduledTask); stop node separately then.
     Stop-Server $nodeProcess
 }
