@@ -80,6 +80,10 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     Write-Log "node was not found on PATH. Install Node.js (or run 'nvm use <version>') and open a new console." 'Red'
     exit 1
 }
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    Write-Log "git was not found on PATH. Under Task Scheduler the PATH can differ from your console's; add git's folder to the system PATH (or reinstall Git for all users) and restart the task." 'Red'
+    exit 1
+}
 if (-not (Test-Path (Join-Path $repoRoot 'node_modules'))) {
     Write-Log "node_modules is missing, running npm install..." 'Yellow'
     if ((Invoke-Logged 'npm' { npm install }) -ne 0) {
@@ -112,6 +116,11 @@ try {
 
     while ($true) {
         Start-Sleep -Seconds 5
+
+        # An error in one pass (e.g. a command that can't be found) is logged and
+        # the loop carries on; without this, PowerShell would jump straight to the
+        # finally block, stop node and exit with code 0, leaving nothing in the log.
+        try {
 
         if ($nodeProcess.HasExited) {
             if ($null -eq $nextRestart) {
@@ -187,7 +196,18 @@ try {
 
         Stop-Server $nodeProcess
         $nodeProcess = Start-Server
+
+        }
+        catch {
+            Write-Log "Error in watch loop: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber)); will retry next poll." 'Red'
+        }
     }
+}
+catch {
+    # Anything that escapes the loop (e.g. node failing to start at all): log it and
+    # exit non-zero so Task Scheduler counts the run as failed and restarts it.
+    Write-Log "watch-and-run stopped on an error: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" 'Red'
+    exit 1
 }
 finally {
     # Ctrl+C: don't leave node running on the port. This does not run when the
