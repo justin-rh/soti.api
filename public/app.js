@@ -207,9 +207,150 @@
     return PLATFORM_LABELS[String(raw).toLowerCase().replace(/[^a-z]/g, '')] || String(raw);
   }
 
-  function buildPlatformBadge(platform) {
+  // Coloured by platform, the same colours as the platform switch and cards.
+  // `key` is given when the name alone can't tell (a Mac reports "Apple").
+  function buildPlatformBadge(platform, key) {
     if (!platform) return '<span class="cell-na">—</span>';
-    return `<span class="badge badge--neutral">${esc(platformLabel(platform))}</span>`;
+    const k = key || mcPlatformKey({ platform });
+    return `<span class="badge badge--platform platform-chip--${k}">${esc(platformLabel(platform))}</span>`;
+  }
+
+  // One tick-box filter in a Filters panel (By App, By Policy, Profiles).
+  //   key      its name in the panel markup
+  //   label    what the panel and chips call it ("Source", "Platform")
+  //   options  () => [{ value, count }] — built each time the panel opens
+  //   text     value => what to show for it (the value itself when left out)
+  function makeTickFilter({ key, label, options, text }) {
+    const f = { key, label, options, text: text || ((v) => v), values: new Set() };
+    f.labels = () => [...f.values].map(f.text);
+    // Views saved before the panel held one value as plain text.
+    f.fromSaved = (v) => { f.values = new Set(Array.isArray(v) ? v : v ? [v] : []); };
+    // For the summary cards: is the filter set to just these values, and
+    // switch it between just these values and off.
+    f.isExactly = (vals) => f.values.size === vals.length && vals.every((v) => f.values.has(v));
+    f.toggleExactly = (vals) => { f.values = new Set(f.isExactly(vals) ? [] : vals); };
+    // What the collapsed row says: "Any", the one value, or a count.
+    f.summaryText = () => {
+      const picked = [...f.values];
+      if (!picked.length) return 'Any';
+      return picked.length === 1 ? f.text(picked[0]) : `${picked.length} selected`;
+    };
+    return f;
+  }
+
+  // A Filters button over one or more tick filters: the same panel, count badge
+  // and removable chips as the Devices tab. The page has <prefix>-filters-btn,
+  // -filters-count, -filters-dropdown and -active-filters. onChange is called
+  // after a tick or a chip removal.
+  function makeFilterPanel({ prefix, filters, onChange }) {
+    const p  = {};
+    const el = (suffix) => document.getElementById(`${prefix}-${suffix}`);
+    const byKey = (key) => filters.find((f) => f.key === key);
+    // The panel is one list of filters; this is the one whose values are showing.
+    let openKey = filters[0].key;
+
+    p.clear  = () => filters.forEach((f) => f.values.clear());
+    p.labels = () => filters.flatMap((f) => f.labels());
+
+    p.renderPanel = () => {
+      el('filters-dropdown').innerHTML = filters.map((f) => {
+        const rows = f.options().map((o) => `
+          <label class="tab-dropdown-checkbox-item filters-option">
+            <input type="checkbox" data-filter="${f.key}" value="${esc(o.value)}"${f.values.has(o.value) ? ' checked' : ''}>
+            <span class="filters-option-label">${esc(f.text(o.value))}</span>
+            <span class="filters-option-count">${o.count}</span>
+          </label>`).join('');
+        const open = openKey === f.key;
+        return `
+        <div class="filters-section${open ? ' is-open' : ''}" data-section="${f.key}">
+          <button type="button" class="filters-head" aria-expanded="${open}">
+            <span class="filters-head-label">${esc(f.label)}</span>
+            <span class="filters-head-value${f.values.size ? ' has-value' : ''}">${esc(f.summaryText())}</span>
+            <span class="tab-chevron">▾</span>
+          </button>
+          <div class="filters-body"><div class="filters-options">${rows || '<div class="tab-dropdown-empty">None available</div>'}</div></div>
+        </div>`;
+      }).join('');
+    };
+
+    // The count on the Filters button and the chips under the toolbar.
+    p.renderSummary = () => {
+      const total = filters.reduce((n, f) => n + f.values.size, 0);
+      el('filters-count').textContent = total;
+      el('filters-count').classList.toggle('hidden', total === 0);
+      el('filters-btn').classList.toggle('btn--filters-on', total > 0);
+      el('active-filters').classList.toggle('hidden', total === 0);
+      el('active-filters').innerHTML = filters.flatMap((f) => [...f.values].map((v) => `
+        <span class="filter-chip">
+          <span class="filter-chip-key">${esc(f.label)}</span>${esc(f.text(v))}
+          <button type="button" class="filter-chip-remove" data-filter="${f.key}" data-value="${esc(v)}"
+                  aria-label="Remove ${esc(f.label)} filter ${esc(f.text(v))}">✕</button>
+        </span>`)).join('');
+    };
+
+    p.init = () => {
+      const panel = el('filters-dropdown');
+      el('filters-btn').addEventListener('click', p.renderPanel);
+      setupDropdown(`${prefix}-filters-btn`, `${prefix}-filters-dropdown`);
+      panel.addEventListener('change', (ev) => {
+        const cb = ev.target.closest('input[data-filter]');
+        if (!cb) return;
+        const f = byKey(cb.dataset.filter);
+        if (cb.checked) f.values.add(cb.value);
+        else f.values.delete(cb.value);
+        const value = cb.closest('.filters-section').querySelector('.filters-head-value');
+        value.textContent = f.summaryText();
+        value.classList.toggle('has-value', f.values.size > 0);
+        onChange();
+      });
+      // Clicking a filter's row shows its values and tucks the others away.
+      panel.addEventListener('click', (ev) => {
+        const head = ev.target.closest('.filters-head');
+        if (!head) return;
+        const key = head.closest('.filters-section').dataset.section;
+        openKey = openKey === key ? null : key;
+        panel.querySelectorAll('.filters-section').forEach((sec) => {
+          const open = sec.dataset.section === openKey;
+          sec.classList.toggle('is-open', open);
+          sec.querySelector('.filters-head').setAttribute('aria-expanded', open);
+        });
+      });
+      el('active-filters').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('.filter-chip-remove');
+        if (!btn) return;
+        byKey(btn.dataset.filter).values.delete(btn.dataset.value);
+        onChange();
+      });
+    };
+    return p;
+  }
+
+  // Show a summary card as on or off (its filter is set / not set).
+  function markCard(gridId, card, on) {
+    const cardEl = document.querySelector(`#${gridId} .card--clickable[data-card="${card}"]`);
+    if (!cardEl) return;
+    cardEl.classList.toggle('is-active', on);
+    cardEl.setAttribute('aria-pressed', on);
+  }
+
+  // The values a list of policies or profiles has for one field (family, status), with counts.
+  function familyOptions(items, familyOf, picked) {
+    const all = [...new Set([...items.map(familyOf).filter(Boolean), ...picked])].sort();
+    return all.map((fam) => ({ value: fam, count: items.filter((x) => familyOf(x) === fam).length }));
+  }
+
+  // Summary cards that act as buttons: a click, Enter or Space on one calls fn
+  // with the card's data-card value.
+  function onCardActivate(container, fn) {
+    container.addEventListener('click', (ev) => {
+      const cardEl = ev.target.closest('.card--clickable');
+      if (cardEl) fn(cardEl.dataset.card);
+    });
+    container.addEventListener('keydown', (ev) => {
+      if ((ev.key !== 'Enter' && ev.key !== ' ') || !ev.target.classList.contains('card--clickable')) return;
+      ev.preventDefault();
+      fn(ev.target.dataset.card);
+    });
   }
 
   // Assigned / Disabled / Draft pill used by the Profiles and App Policy lists.
@@ -244,7 +385,109 @@
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   }
 
-  function downloadCsvData(filename, headers, rows) {
+  // Asks what to call an export. The box starts with the default name; leaving it
+  // blank keeps the default, Cancel returns null (no export). Characters Windows
+  // does not allow in file names become "_", and ".csv" is added when missing.
+  function askCsvFileName(defaultName) { return askFileName(defaultName, 'csv'); }
+
+  // Saves data as a readable JSON file, asking for the name first. Returns
+  // false when the name box was cancelled.
+  function downloadJsonFile(defaultName, data) {
+    const filename = askFileName(defaultName, 'json');
+    if (filename === null) return false;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
+  }
+
+  function downloadBlob(filename, blob) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // Builds a ZIP from [{ name, text }]. The files are stored as they are (not
+  // compressed), which needs no library and opens in Windows like any other ZIP.
+  function zipBlob(files) {
+    const table = zipBlob.table || (zipBlob.table = Array.from({ length: 256 }, (_, n) => {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+      return c >>> 0;
+    }));
+    const crc32 = (bytes) => {
+      let c = 0xFFFFFFFF;
+      for (let i = 0; i < bytes.length; i++) c = table[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+      return (c ^ 0xFFFFFFFF) >>> 0;
+    };
+    const enc  = new TextEncoder();
+    const now  = new Date();
+    const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+    const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+    const header = (size, fill) => { const v = new DataView(new ArrayBuffer(size)); fill(v); return new Uint8Array(v.buffer); };
+
+    const parts = [];
+    const central = [];
+    let offset = 0;
+    files.forEach((f) => {
+      const name = enc.encode(f.name);
+      const data = enc.encode(f.text);
+      const crc  = crc32(data);
+      // Shared by the entry's own header and its line in the index at the end.
+      const common = (v, at) => {
+        v.setUint16(at, 20, true);           // ZIP version needed
+        v.setUint16(at + 2, 0x0800, true);   // file names are UTF-8
+        v.setUint16(at + 4, 0, true);        // stored, not compressed
+        v.setUint16(at + 6, time, true);
+        v.setUint16(at + 8, date, true);
+        v.setUint32(at + 10, crc, true);
+        v.setUint32(at + 14, data.length, true);
+        v.setUint32(at + 18, data.length, true);
+        v.setUint16(at + 22, name.length, true);
+      };
+      const local = header(30, (v) => { v.setUint32(0, 0x04034b50, true); common(v, 4); });
+      const where = offset;
+      central.push(header(46, (v) => {
+        v.setUint32(0, 0x02014b50, true);
+        v.setUint16(4, 20, true);
+        common(v, 6);
+        v.setUint32(42, where, true);
+      }), name);
+      parts.push(local, name, data);
+      offset += local.length + name.length + data.length;
+    });
+    const centralSize = central.reduce((n, p) => n + p.length, 0);
+    const end = header(22, (v) => {
+      v.setUint32(0, 0x06054b50, true);
+      v.setUint16(8, files.length, true);
+      v.setUint16(10, files.length, true);
+      v.setUint32(12, centralSize, true);
+      v.setUint32(16, offset, true);
+    });
+    return new Blob([...parts, ...central, end], { type: 'application/zip' });
+  }
+
+  function askFileName(defaultName, ext) {
+    const typed = window.prompt(`Name this ${ext.toUpperCase()} file (leave blank for the default):`, defaultName);
+    if (typed === null) return null;
+    const name = typed.trim().replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/[. ]+$/, '');
+    if (!name || name.toLowerCase() === `.${ext}`) return defaultName;
+    return name.toLowerCase().endsWith(`.${ext}`) ? name : `${name}.${ext}`;
+  }
+
+  function downloadCsvData(defaultName, headers, rows) {
+    const filename = askCsvFileName(defaultName);
+    if (filename === null) return;
     const lines = [headers, ...rows].map((row) => row.map(csvCell).join(','));
     // The leading marker tells Excel the file is UTF-8, so characters like "–" survive.
     const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
@@ -472,7 +715,8 @@
     if (connectCsvBtn) {
       connectCsvBtn.addEventListener('click', () => {
         const headers = ['Name', 'Model', 'Group', 'IP', 'Status', 'Battery', 'Last Seen', 'Firmware', 'Description', 'Alert', 'RFID', 'Activity'];
-        const rows = connect.devices.map((d) => [
+        // Exports the filtered rows, in the sort shown on screen.
+        const rows = sortConnectDevices(filterConnectDevices(connect.devices)).map((d) => [
           d.name || '',
           d.model || '',
           d.group || '',
@@ -486,7 +730,9 @@
           d.voidCount !== null ? `${d.voidCount} void` : '',
           d.printActivity?.state || '',
         ]);
-        downloadCsvData('soti-printers.csv', headers, rows);
+        const f = connect.el;
+        const filters = [filterLabel(f.filterStatus), filterLabel(f.filterGroup)];
+        downloadCsvData(exportFileName('soti-printers', filters, f.filterSearch.value.trim()), headers, rows);
       });
     }
 
@@ -1054,42 +1300,53 @@
     sel.value = counts[current] ? current : '';
   }
 
-  function renderMcPlatformSwitch() {
-    const bar = document.getElementById('mc-platform-bar');
-    const total = mc.devices.length;
-    bar.classList.toggle('hidden', total === 0);
-    if (!total) return;
+  function mcPlatformLabel(key) {
+    const p = MC_PLATFORMS.find((x) => x.key === key);
+    return p ? p.label : key;
+  }
 
-    const counts  = mcPlatformCounts();
-    const active  = mc.el.filterPlatform.value;
-    const present = MC_PLATFORMS.filter((p) => counts[p.key]);
-
-    const chip = (key, label, count) => `
-      <button type="button" class="platform-chip platform-chip--${key || 'all'}${active === key ? ' is-active' : ''}"
-              data-platform="${key}" aria-pressed="${active === key}">
-        <span class="platform-dot"></span>${esc(label)}
-        <span class="platform-count">${count}</span>
-      </button>`;
-    document.getElementById('mc-platform-switch').innerHTML =
-      chip('', 'All', total) + present.map((p) => chip(p.key, p.label, counts[p.key])).join('');
-
-    // One coloured segment per platform, sized by its share of the fleet.
-    document.getElementById('mc-platform-meter').innerHTML = present.map((p) => {
-      const n   = counts[p.key];
-      const pct = (n / total) * 100;
-      const dim = active && active !== p.key ? ' is-dim' : '';
-      const tip = `${p.label}: ${n} device${n !== 1 ? 's' : ''} (${pct < 1 ? '<1' : Math.round(pct)}%)`;
-      return `<span class="platform-seg platform-chip--${p.key}${dim}" style="flex-grow:${n}" title="${esc(tip)}"></span>`;
-    }).join('');
+  // The Platform section of the Filters panel. Unlike the sections under it,
+  // it is one choice (a platform, or all of them): the summary cards and saved
+  // views work on a single platform. The choice is kept in #mc-filter-platform.
+  function mcPlatformSectionHtml() {
+    const counts = mcPlatformCounts();
+    const active = mc.el.filterPlatform.value;
+    const row = (key, label, count) => `
+        <label class="tab-dropdown-checkbox-item filters-option">
+          <input type="radio" name="mc-platform-choice" data-platform="${key}" value="${key}"${active === key ? ' checked' : ''}>
+          ${key ? `<span class="platform-dot platform-chip--${key}"></span>` : ''}
+          <span class="filters-option-label">${esc(label)}</span>
+          <span class="filters-option-count">${count}</span>
+        </label>`;
+    const open = mcFilterOpen === 'platform';
+    return `
+        <div class="filters-section${open ? ' is-open' : ''}" data-section="platform">
+          <button type="button" class="filters-head" aria-expanded="${open}">
+            <span class="filters-head-label">Platform</span>
+            <span class="filters-head-value${active ? ' has-value' : ''}">${esc(active ? mcPlatformLabel(active) : 'Any')}</span>
+            <span class="tab-chevron">▾</span>
+          </button>
+          <div class="filters-body">
+            <div class="filters-options">${row('', 'All platforms', mc.devices.length)
+              + MC_PLATFORMS.filter((p) => counts[p.key]).map((p) => row(p.key, p.label, counts[p.key])).join('')}</div>
+          </div>
+        </div>`;
   }
 
   // ─── Filters panel (Devices tab) ─────────────────────────────────────────────
   // Status, Compliance, Group and Tag live in one panel of tick boxes. Several
   // values can be ticked in a section (any of them matches); sections combine
   // (all must match). The values come from the devices themselves.
-  const mcFilters = { status: new Set(), compliance: new Set(), group: new Set(), tag: new Set() };
+  const mcFilters = {
+    status: new Set(), compliance: new Set(), group: new Set(), tag: new Set(),
+    model: new Set(), osVersion: new Set(), firmware: new Set(), agentVersion: new Set(),
+    lastSeen: new Set(), battery: new Set(),
+  };
   // The panel is one list of filters; this is the one whose values are showing.
   let mcFilterOpen = null;
+  // Levels of the Group tree that are open (by path). Everything starts closed,
+  // so the list first shows just the sites.
+  const mcGroupExpanded = new Set();
 
   const MC_COMPLIANCE_ORDER = ['Compliant', 'Non-Compliant', 'Unknown'];
   const MC_FILTER_DEFS = [
@@ -1102,16 +1359,166 @@
         return [...MC_COMPLIANCE_ORDER.filter((v) => seen.includes(v)), ...seen.filter((v) => !MC_COMPLIANCE_ORDER.includes(v)).sort()];
       },
       has: (d, v) => d.compliance === v },
+    // Group is a tree built from each device's full group path: the site
+    // (Phoenix, Wisconsin…) first, then each level under it. Ticking a level
+    // matches every device in it and below it. A value is the path from the
+    // top, e.g. "\Master Electronics\Phoenix". Views saved before the tree
+    // stored just the last level's name ("Picking"), which still matches by name.
     { key: 'group', label: 'Group', searchable: true,
-      values: () => [...new Set(mc.devices.map((d) => d.group).filter(Boolean))].sort(),
-      has: (d, v) => d.group === v },
+      values: () => {
+        const root = mcGroupRootLen();
+        const keys = new Set();
+        mc.devices.forEach((d) => {
+          const parts = mcGroupParts(d.groupPath);
+          for (let i = root + 1; i <= parts.length; i++) keys.add(mcGroupKey(parts.slice(0, i)));
+        });
+        // Sorting on the path keeps each level directly above what is inside it.
+        const sortKey = (k) => mcGroupParts(k).join('\u0000').toLowerCase();
+        return [...keys].sort((a, b) => (sortKey(a) < sortKey(b) ? -1 : sortKey(a) > sortKey(b) ? 1 : 0));
+      },
+      depth: (v) => (mcGroupIsPath(v) ? Math.max(0, mcGroupParts(v).length - mcGroupRootLen() - 1) : 0),
+      optionText: (v) => (mcGroupIsPath(v) ? mcGroupParts(v).pop() : v),
+      searchText: (v) => mcGroupParts(v).join(' '),
+      text: (v) => {
+        if (!mcGroupIsPath(v)) return v;
+        const parts = mcGroupParts(v);
+        const rel   = parts.slice(mcGroupRootLen());
+        if (!rel.length) return parts[parts.length - 1] || v;
+        return rel.length === 1 ? rel[0] : `${rel[0]} › ${rel[rel.length - 1]}`;
+      },
+      has: (d, v) => {
+        if (!mcGroupIsPath(v)) return d.group === v;
+        const key = mcGroupKey(mcGroupParts(d.groupPath));
+        return key === v || key.startsWith(`${v}\\`);
+      } },
     { key: 'tag', label: 'Tag',
       values: () => mc.tagCatalog.map((t) => t.key),
       text: (v) => getTagDef(v).label,
       has: (d, v) => (d.tags || []).includes(v) },
+    // How long since the device last talked to MobiControl — finds stale guns.
+    { key: 'lastSeen', label: 'Last Check-in',
+      values: () => MC_LAST_SEEN.map((b) => b.key).filter((k) => mc.devices.some((d) => mcLastSeenKey(d) === k)),
+      text: (v) => (MC_LAST_SEEN.find((b) => b.key === v) || { label: v }).label,
+      has: (d, v) => mcLastSeenKey(d) === v },
+    { key: 'battery', label: 'Battery',
+      values: () => MC_BATTERY.map((b) => b.key).filter((k) => mc.devices.some((d) => mcBatteryKey(d) === k)),
+      text: (v) => (MC_BATTERY.find((b) => b.key === v) || { label: v }).label,
+      has: (d, v) => mcBatteryKey(d) === v },
+    mcValueFilter('model', 'Model'),
+    mcValueFilter('osVersion', 'OS Version', { newestFirst: true }),
+    mcValueFilter('firmware', 'Firmware', { newestFirst: true, searchable: true }),
+    mcValueFilter('agentVersion', 'Agent Version', { newestFirst: true }),
   ];
 
+  // A filter on one device field: the list is whatever values the fleet has now.
+  // Versions sort as numbers ("14" after "9"), newest at the top.
+  function mcValueFilter(key, label, opts = {}) {
+    return {
+      key, label, searchable: !!opts.searchable,
+      values: () => {
+        const seen = [...new Set(mc.devices.map((d) => d[key]).filter(Boolean).map(String))];
+        seen.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+        return opts.newestFirst ? seen.reverse() : seen;
+      },
+      has: (d, v) => String(d[key] || '') === v,
+    };
+  }
+
+  const MC_LAST_SEEN = [
+    { key: 'day',   label: 'Within 24 hours',  maxDays: 1 },
+    { key: 'week',  label: '1 to 7 days ago',  maxDays: 7 },
+    { key: 'month', label: '8 to 30 days ago', maxDays: 30 },
+    { key: 'older', label: 'Over 30 days ago', maxDays: Infinity },
+    { key: 'never', label: 'Never' },
+  ];
+  function mcLastSeenKey(d) {
+    const when = parseWhen(d.lastCheckIn);
+    if (!when) return 'never';
+    const days = (Date.now() - when.getTime()) / 86400000;
+    return MC_LAST_SEEN.find((b) => days <= b.maxDays).key;
+  }
+
+  // Same cut-offs as the battery colours in the table.
+  const MC_BATTERY = [
+    { key: 'low',     label: 'Low (under 20%)' },
+    { key: 'mid',     label: 'Medium (20 to 49%)' },
+    { key: 'high',    label: 'High (50% and up)' },
+    { key: 'unknown', label: 'Not reported' },
+  ];
+  function mcBatteryKey(d) {
+    const pct = d.battery === null || d.battery === undefined || d.battery === '' ? NaN : Number(d.battery);
+    if (Number.isNaN(pct)) return 'unknown';
+    return pct < 20 ? 'low' : pct < 50 ? 'mid' : 'high';
+  }
+
   function mcFilterText(def, value) { return def.text ? def.text(value) : value; }
+
+  // Group paths arrive as "\\Master Electronics\Phoenix\PHX - Scan Guns\…".
+  function mcGroupParts(path) { return String(path || '').split(/[/\\]/).filter(Boolean); }
+  function mcGroupKey(parts) { return `\\${parts.join('\\')}`; }
+  function mcGroupIsPath(value) { return String(value).startsWith('\\'); }
+
+  // Ticking in the Group tree. The filter keeps the highest level that is fully
+  // ticked ("Phoenix", not its twenty groups), which keeps the chips and CSV
+  // name short; the boxes underneath are shown ticked from that.
+  //   tick:   the level replaces anything ticked inside it, and when that
+  //           completes the level above, the level above takes over.
+  //   untick: if a level above was the one ticked, it is swapped for everything
+  //           in it except this branch, so the rest stays ticked.
+  function mcGroupToggle(value, on) {
+    const picked = mcFilters.group;
+    const tree   = MC_FILTER_DEFS.find((d) => d.key === 'group').values();
+    const parent = (v) => mcGroupKey(mcGroupParts(v).slice(0, -1));
+    const kids   = (v) => tree.filter((t) => parent(t) === v);
+    const inside = (v, top) => v.startsWith(`${top}\\`);
+
+    [...picked].forEach((p) => { if (inside(p, value)) picked.delete(p); });
+    if (on) {
+      picked.add(value);
+      let up = parent(value);
+      // A level only takes over when no device sits directly in it.
+      while (tree.includes(up) && kids(up).every((k) => picked.has(k))
+             && !mc.devices.some((d) => mcGroupKey(mcGroupParts(d.groupPath)) === up)) {
+        kids(up).forEach((k) => picked.delete(k));
+        picked.add(up);
+        up = parent(up);
+      }
+      return;
+    }
+    if (picked.delete(value)) return;
+    const above = [...picked].find((p) => mcGroupIsPath(p) && inside(value, p));
+    if (!above) return;
+    picked.delete(above);
+    let level = above;
+    while (level !== value) {
+      const next = kids(level).find((k) => k === value || inside(value, k));
+      kids(level).forEach((k) => { if (k !== next) picked.add(k); });
+      level = next;
+    }
+  }
+
+  // Shows the Group boxes to match: ticked when the level or one above it is
+  // ticked, a dash when only part of what is inside it is.
+  function mcSyncGroupChecks(sec) {
+    const picked = [...mcFilters.group];
+    sec.querySelectorAll('input[data-filter="group"]').forEach((cb) => {
+      const v = cb.value;
+      if (!mcGroupIsPath(v)) return;
+      cb.checked = picked.some((p) => p === v || v.startsWith(`${p}\\`));
+      cb.indeterminate = !cb.checked && picked.some((p) => p.startsWith(`${v}\\`));
+    });
+  }
+
+  // How many leading levels every device shares (the company folder). Those are
+  // left out of the tree, so it starts at the sites.
+  function mcGroupRootLen() {
+    const all = mc.devices.map((d) => mcGroupParts(d.groupPath)).filter((p) => p.length);
+    if (!all.length) return 0;
+    const max = Math.min(...all.map((p) => p.length)) - 1;
+    let n = 0;
+    while (n < max && all.every((p) => p[n] === all[0][n])) n++;
+    return n;
+  }
 
   function mcClearFilters() {
     Object.values(mcFilters).forEach((set) => set.clear());
@@ -1141,14 +1548,31 @@
   // a value is how many devices on the selected platform have it.
   function renderMcFiltersPanel() {
     const scope = mcPlatformDevices();
-    document.getElementById('mc-filters-dropdown').innerHTML = MC_FILTER_DEFS.map((def) => {
+    document.getElementById('mc-filters-dropdown').innerHTML = mcPlatformSectionHtml() + MC_FILTER_DEFS.map((def) => {
       const values = [...new Set([...def.values(), ...mcFilters[def.key]])];
-      const rows = values.map((v) => `
-        <label class="tab-dropdown-checkbox-item filters-option" data-text="${esc(mcFilterText(def, v).toLowerCase())}">
-          <input type="checkbox" data-filter="${def.key}" value="${esc(v)}"${mcFilters[def.key].has(v) ? ' checked' : ''}>
-          <span class="filters-option-label">${esc(mcFilterText(def, v))}</span>
+      // A tree opens far enough to show whatever is ticked inside it.
+      if (def.depth) {
+        mcFilters[def.key].forEach((picked) => values.forEach((v) => {
+          if (picked.startsWith(`${v}\\`)) mcGroupExpanded.add(v);
+        }));
+      }
+      const rows = values.map((v, i) => {
+        const depth = def.depth ? def.depth(v) : 0;
+        const next  = values[i + 1];
+        const twisty = !def.depth ? ''
+          : next && next.startsWith(`${v}\\`)
+            ? `<button type="button" class="filters-twisty" data-toggle="${esc(v)}" aria-label="Show or hide what is inside ${esc(def.optionText(v))}"></button>`
+            : '<span class="filters-twisty filters-twisty--none"></span>';
+        const label = def.optionText ? def.optionText(v) : mcFilterText(def, v);
+        const find  = def.searchText ? def.searchText(v) : mcFilterText(def, v);
+        return `
+        <label class="tab-dropdown-checkbox-item filters-option${def.depth && depth === 0 ? ' filters-option--top' : ''}"
+               data-text="${esc(find.toLowerCase())}"${depth ? ` style="padding-left:${10 + depth * 16}px"` : ''}>
+          ${twisty}<input type="checkbox" data-filter="${def.key}" value="${esc(v)}"${mcFilters[def.key].has(v) ? ' checked' : ''}>
+          <span class="filters-option-label">${esc(label)}</span>
           <span class="filters-option-count">${scope.filter((d) => def.has(d, v)).length}</span>
-        </label>`).join('');
+        </label>`;
+      }).join('');
       const open = mcFilterOpen === def.key;
       return `
         <div class="filters-section${open ? ' is-open' : ''}" data-section="${def.key}">
@@ -1163,6 +1587,36 @@
           </div>
         </div>`;
     }).join('');
+    document.querySelectorAll('#mc-filters-dropdown .filters-section').forEach(mcApplyOptionVisibility);
+    mcSyncGroupChecks(document.getElementById('mc-filters-dropdown'));
+  }
+
+  // Which rows of a filter's list show. With text in the narrow box, the rows
+  // that match it. Otherwise everything, except rows inside a closed level of
+  // the Group tree (the sites start closed; the arrow beside one opens it).
+  function mcApplyOptionVisibility(sec) {
+    const narrow = sec.querySelector('.filters-narrow');
+    const term   = narrow ? narrow.value.trim().toLowerCase() : '';
+    const rows   = [...sec.querySelectorAll('.filters-option')];
+    const closed = rows.map((row) => row.querySelector('.filters-twisty[data-toggle]'))
+      .filter((tw) => tw && !mcGroupExpanded.has(tw.dataset.toggle))
+      .map((tw) => tw.dataset.toggle);
+    // A match keeps the levels above it on show, so two groups with the same
+    // name (Picking in Chicago and in Phoenix) can be told apart.
+    const matched = term ? rows.filter((row) => row.dataset.text.includes(term)).map((row) => row.querySelector('input').value) : [];
+    rows.forEach((row) => {
+      const value = row.querySelector('input').value;
+      const hide  = term
+        ? !matched.some((m) => m === value || m.startsWith(`${value}\\`))
+        : closed.some((c) => value.startsWith(`${c}\\`));
+      row.classList.toggle('hidden', hide);
+      const tw = row.querySelector('.filters-twisty[data-toggle]');
+      if (tw) {
+        const open = mcGroupExpanded.has(tw.dataset.toggle);
+        tw.textContent = open ? '▾' : '▸';
+        tw.setAttribute('aria-expanded', open);
+      }
+    });
   }
 
   // What a collapsed row says about its filter: "Any", the one value, or a count.
@@ -1174,7 +1628,8 @@
 
   // The count on the Filters button and the removable chips under the toolbar.
   function renderMcFilterSummary() {
-    const total   = Object.values(mcFilters).reduce((n, set) => n + set.size, 0);
+    const platform = mc.el.filterPlatform.value;
+    const total   = Object.values(mcFilters).reduce((n, set) => n + set.size, 0) + (platform ? 1 : 0);
     const countEl = document.getElementById('mc-filters-count');
     countEl.textContent = total;
     countEl.classList.toggle('hidden', total === 0);
@@ -1182,7 +1637,13 @@
 
     const chipsEl = document.getElementById('mc-active-filters');
     chipsEl.classList.toggle('hidden', total === 0);
-    chipsEl.innerHTML = MC_FILTER_DEFS.flatMap((def) => [...mcFilters[def.key]].map((v) => `
+    const platformChip = !platform ? '' : `
+      <span class="filter-chip">
+        <span class="filter-chip-key">Platform</span><span class="platform-dot platform-chip--${platform}"></span>${esc(mcPlatformLabel(platform))}
+        <button type="button" class="filter-chip-remove" data-filter="platform" data-value="${platform}"
+                aria-label="Remove Platform filter ${esc(mcPlatformLabel(platform))}">✕</button>
+      </span>`;
+    chipsEl.innerHTML = platformChip + MC_FILTER_DEFS.flatMap((def) => [...mcFilters[def.key]].map((v) => `
       <span class="filter-chip">
         <span class="filter-chip-key">${esc(def.label)}</span>${esc(mcFilterText(def, v))}
         <button type="button" class="filter-chip-remove" data-filter="${def.key}" data-value="${esc(v)}"
@@ -1196,9 +1657,21 @@
     setupDropdown('mc-filters-btn', 'mc-filters-dropdown');
 
     panel.addEventListener('change', (ev) => {
+      // Platform: one choice. The panel is rebuilt so the counts beside the
+      // other filters' values are for the platform just picked.
+      const radio = ev.target.closest('input[data-platform]');
+      if (radio) {
+        mc.el.filterPlatform.value = radio.dataset.platform;
+        renderMcTable();
+        renderMcFiltersPanel();
+        return;
+      }
       const cb = ev.target.closest('input[data-filter]');
       if (!cb) return;
-      if (cb.checked) mcFilters[cb.dataset.filter].add(cb.value);
+      if (cb.dataset.filter === 'group' && mcGroupIsPath(cb.value)) {
+        mcGroupToggle(cb.value, cb.checked);
+        mcSyncGroupChecks(cb.closest('.filters-section'));
+      } else if (cb.checked) mcFilters[cb.dataset.filter].add(cb.value);
       else mcFilters[cb.dataset.filter].delete(cb.value);
       const def   = MC_FILTER_DEFS.find((d) => d.key === cb.dataset.filter);
       const value = cb.closest('.filters-section').querySelector('.filters-head-value');
@@ -1208,6 +1681,16 @@
     });
     // Clicking a filter's row shows its values and tucks the others away.
     panel.addEventListener('click', (ev) => {
+      // The arrow beside a group opens or closes what is inside it.
+      const twisty = ev.target.closest('.filters-twisty[data-toggle]');
+      if (twisty) {
+        ev.preventDefault();
+        const path = twisty.dataset.toggle;
+        if (mcGroupExpanded.has(path)) mcGroupExpanded.delete(path);
+        else mcGroupExpanded.add(path);
+        mcApplyOptionVisibility(twisty.closest('.filters-section'));
+        return;
+      }
       const head = ev.target.closest('.filters-head');
       if (!head) return;
       const key = head.closest('.filters-section').dataset.section;
@@ -1220,15 +1703,13 @@
     });
     panel.addEventListener('input', (ev) => {
       if (!ev.target.classList.contains('filters-narrow')) return;
-      const term = ev.target.value.trim().toLowerCase();
-      ev.target.closest('.filters-section').querySelectorAll('.filters-option').forEach((row) => {
-        row.classList.toggle('hidden', !!term && !row.dataset.text.includes(term));
-      });
+      mcApplyOptionVisibility(ev.target.closest('.filters-section'));
     });
     document.getElementById('mc-active-filters').addEventListener('click', (ev) => {
       const btn = ev.target.closest('.filter-chip-remove');
       if (!btn) return;
-      mcFilters[btn.dataset.filter].delete(btn.dataset.value);
+      if (btn.dataset.filter === 'platform') mc.el.filterPlatform.value = '';
+      else mcFilters[btn.dataset.filter].delete(btn.dataset.value);
       renderMcTable();
     });
   }
@@ -1255,11 +1736,27 @@
 
     e.filterSearch.addEventListener('input', renderMcTable);
     e.filterPlatform.addEventListener('change', renderMcTable);
-    document.getElementById('mc-platform-switch').addEventListener('click', (ev) => {
-      const btn = ev.target.closest('[data-platform]');
-      if (!btn) return;
-      e.filterPlatform.value = btn.dataset.platform;
-      renderMcTable();
+    const grid = e.statTotal.closest('.summary-grid');
+    // The cards are buttons: Online, Offline and Non-Compliant show those
+    // devices; Total shows every device again (the same as Clear).
+    MC_CARD_SPLITS.forEach((c) => {
+      const cardEl = mcCardEl(c.key);
+      if (!c.filter) cardEl.title = 'Show all devices (clears every filter)';
+      cardEl.dataset.card = c.key;
+      cardEl.classList.add('card--clickable');
+      cardEl.setAttribute('role', 'button');
+      cardEl.tabIndex = 0;
+    });
+    grid.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.card-split-item');
+      if (btn) { applyMcCardSplit(btn.dataset.card, btn.dataset.platform); return; }
+      const cardEl = ev.target.closest('.card--clickable');
+      if (cardEl) toggleMcCardFilter(cardEl.dataset.card);
+    });
+    grid.addEventListener('keydown', (ev) => {
+      if ((ev.key !== 'Enter' && ev.key !== ' ') || !ev.target.classList.contains('card--clickable')) return;
+      ev.preventDefault();
+      toggleMcCardFilter(ev.target.dataset.card);
     });
     initMcFilters();
     e.btnClear.addEventListener('click', () => {
@@ -1614,7 +2111,120 @@
     mc.el.statTotal.textContent        = devs.length;
     mc.el.statOnline.textContent       = online;
     mc.el.statOffline.textContent      = devs.length - online;
-    mc.el.statNonCompliant.textContent = devs.filter((d) => d.compliance && d.compliance.toLowerCase().includes('non')).length;
+    const nonCompliant = devs.filter(mcIsNonCompliant).length;
+    mc.el.statNonCompliant.textContent = nonCompliant;
+    renderMcPlatformMeter(devs);
+    renderMcShareMeter('online',       'Online',        online,               devs.length);
+    renderMcShareMeter('offline',      'Offline',       devs.length - online, devs.length);
+    renderMcShareMeter('noncompliant', 'Non-compliant', nonCompliant,         devs.length);
+    renderMcCardSplits();
+  }
+
+  // The bar in the Total card: the card's devices split by platform, one
+  // segment per platform in its colour (a single colour when one is picked).
+  function renderMcPlatformMeter(devs) {
+    const counts = {};
+    devs.forEach((d) => { const k = mcPlatformKey(d); counts[k] = (counts[k] || 0) + 1; });
+    const parts = MC_PLATFORMS.filter((p) => counts[p.key]).map((p) => {
+      const n   = counts[p.key];
+      const pct = (n / devs.length) * 100;
+      return { key: p.key, n, tip: `${p.label}: ${n} of ${devs.length} (${pct < 1 ? '<1' : Math.round(pct)}%)` };
+    });
+    const meter = document.getElementById('stat-mc-total-meter');
+    meter.setAttribute('aria-label', parts.map((p) => p.tip).join(', '));
+    meter.innerHTML = parts.map((p) =>
+      `<span class="card-meter-seg platform-chip--${p.key}" style="flex-grow:${p.n}" title="${esc(p.tip)}"></span>`).join('');
+  }
+
+  // The bar in the Online, Offline and Non-Compliant cards: that card's share of
+  // the devices the Total card counts (so it follows the platform switch too).
+  function renderMcShareMeter(key, label, n, total) {
+    const meter = document.getElementById(`stat-mc-${key}-meter`);
+    const pct   = total ? Math.round((n / total) * 100) : 0;
+    const tip   = `${label}: ${n} of ${total} (${pct}%)`;
+    meter.setAttribute('aria-label', tip);
+    meter.title = tip;
+    meter.innerHTML = `<span class="card-meter-fill" style="width:${total ? (n / total) * 100 : 0}%"></span>`;
+  }
+
+  function mcIsNonCompliant(d) {
+    return !!d.compliance && d.compliance.toLowerCase().includes('non');
+  }
+
+  // Under each card's number: how the whole fleet splits by platform for that
+  // card. Always the whole fleet, whatever platform is picked, so the comparison
+  // stays in view; the picked platform's entries stand out and the rest dim.
+  // `filter`/`values` are the Filters-panel filter a click on the card also sets.
+  const MC_CARD_SPLITS = [
+    { key: 'total',        noun: 'devices',               has: () => true },
+    { key: 'online',       noun: 'online devices',        has: (d) => d.isOnline,
+      filter: 'status',     values: () => ['Online'] },
+    { key: 'offline',      noun: 'offline devices',       has: (d) => !d.isOnline,
+      filter: 'status',     values: () => ['Offline'] },
+    { key: 'noncompliant', noun: 'non-compliant devices', has: mcIsNonCompliant,
+      // The fleet's own non-compliant values; with none, the standard one, so a
+      // click still filters (to an empty list) instead of doing nothing.
+      filter: 'compliance', values: () => {
+        const seen = [...new Set(mc.devices.filter(mcIsNonCompliant).map((d) => d.compliance))];
+        return seen.length ? seen : ['Non-Compliant'];
+      } },
+  ];
+
+  function mcCardEl(key) { return document.getElementById(`stat-mc-${key}`).closest('.card'); }
+
+  // Clicking the card itself (not a platform entry) turns its Status or
+  // Compliance filter on or off, leaving the platform as it is.
+  function toggleMcCardFilter(cardKey) {
+    const card = MC_CARD_SPLITS.find((c) => c.key === cardKey);
+    if (!card.filter) { mc.el.btnClear.click(); return; }
+    mcFilters[card.filter] = new Set(mcCardFilterOn(card) ? [] : card.values());
+    renderMcTable();
+  }
+
+  // True when the card's own filter is set to exactly what a click on it sets.
+  function mcCardFilterOn(card) {
+    if (!card.filter) return true;
+    const want = card.values();
+    const have = mcFilters[card.filter];
+    return have.size === want.length && want.every((v) => have.has(v));
+  }
+
+  function renderMcCardSplits() {
+    const active = mc.el.filterPlatform.value;
+    MC_CARD_SPLITS.forEach((card) => {
+      const counts = {};
+      mc.devices.filter(card.has).forEach((d) => { const k = mcPlatformKey(d); counts[k] = (counts[k] || 0) + 1; });
+      const filterOn = mcCardFilterOn(card);
+      if (card.filter) {
+        const cardEl = mcCardEl(card.key);
+        cardEl.classList.toggle('is-active', filterOn);
+        cardEl.setAttribute('aria-pressed', filterOn);
+        cardEl.title = filterOn ? `Showing ${card.noun} — click to show all` : `Show ${card.noun}`;
+      }
+      document.getElementById(`stat-mc-${card.key}-split`).innerHTML =
+        MC_PLATFORMS.filter((p) => counts[p.key]).map((p) => {
+          const on  = active === p.key && filterOn;
+          const dim = active && active !== p.key;
+          const tip = on ? 'Back to all platforms' : `Show the ${counts[p.key]} ${p.label} ${card.noun}`;
+          return `
+          <button type="button" class="card-split-item platform-chip--${p.key}${on ? ' is-active' : ''}${dim ? ' is-dim' : ''}"
+                  data-card="${card.key}" data-platform="${p.key}" aria-pressed="${on}" title="${esc(tip)}">
+            <span class="platform-dot"></span>${esc(p.label)}
+            <span class="card-split-count">${counts[p.key]}</span>
+          </button>`;
+        }).join('');
+    });
+  }
+
+  // Clicking a split entry shows those devices: the platform, plus the card's
+  // own Status or Compliance filter (replacing whatever that filter held).
+  // Clicking the entry that is already showing undoes both.
+  function applyMcCardSplit(cardKey, platformKey) {
+    const card = MC_CARD_SPLITS.find((c) => c.key === cardKey);
+    const undo = mc.el.filterPlatform.value === platformKey && mcCardFilterOn(card);
+    mc.el.filterPlatform.value = undo ? '' : platformKey;
+    if (card.filter) mcFilters[card.filter] = new Set(undo ? [] : card.values());
+    renderMcTable();
   }
 
   function updateMcSortHeaders() {
@@ -1662,7 +2272,6 @@
   }
 
   function renderMcTable() {
-    renderMcPlatformSwitch();
     updateMcSummary();
     renderMcFilterSummary();
     const filtered = filterMcDevices(mc.devices);
@@ -2024,7 +2633,7 @@
       `<td><div class="cell-name-wrap"><span class="cell-name">${esc(d.name) || '<span class="cell-na">—</span>'}</span>` +
         `<button type="button" class="row-menu-btn" data-device-id="${esc(d.id)}" aria-haspopup="true" aria-expanded="${mcRowMenu.deviceId === d.id}" aria-label="Actions for ${esc(d.name)}" title="Actions">⋯</button></div></td>`,
       `<td class="cell-tags">${buildMcTagChipsReadonly(d.tags)}</td>`,
-      `<td>${buildPlatformBadge(d.platform)}</td>`,
+      `<td>${buildPlatformBadge(d.platform, mcPlatformKey(d))}</td>`,
       `<td><span class="cell-model" title="${esc(d.model)}">${esc(d.model) || '<span class="cell-na">—</span>'}</span></td>`,
       `<td class="cell-group">${d.groupPath && d.groupPath !== d.group
           ? `<span class="group-tooltip" title="${esc(d.groupPath)}">${esc(d.group)}</span>`
@@ -2052,6 +2661,182 @@
     if (!Number.isFinite(num)) return null;
     const gb = num / (1024 ** 3);
     return gb >= 1 ? `${gb.toFixed(1)} GB` : `${(num / (1024 ** 2)).toFixed(0)} MB`;
+  }
+
+  // ─── Device detail: Applications, Compliance, File Sync Policies ─────────────
+  // Lists read from MobiControl for one device. Each section is closed until
+  // clicked and loads only then. The device detail is rebuilt whenever its
+  // other data arrives, so what is open and loaded is kept here, not in the page.
+  const DD_EXTRA = [
+    { kind: 'installedApplications', label: 'Applications' },
+    { kind: 'compliancePolicies',    label: 'Compliance' },
+    { kind: 'fileSyncPolicies',      label: 'File Sync Policies' },
+  ];
+  const ddExtraCache = {}; // "<deviceId>:<kind>" -> { open, status, items, error, search }
+
+  function ddExtraEntry(deviceId, kind) {
+    const key = `${deviceId}:${kind}`;
+    if (!ddExtraCache[key]) ddExtraCache[key] = { open: false, status: 'idle', items: [], error: '', search: '' };
+    return ddExtraCache[key];
+  }
+
+  // Compares dotted versions ("1.3.1.2" against "1.3.6"). Null when either has
+  // a part that is not a number, so an odd version is never shown as old.
+  function ddCompareVersions(a, b) {
+    const pa = String(a || '').split('.').map(Number);
+    const pb = String(b || '').split('.').map(Number);
+    if (!a || !b || pa.some(Number.isNaN) || pb.some(Number.isNaN)) return null;
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      const diff = (pa[i] || 0) - (pb[i] || 0);
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  }
+
+  // How an installed app's version sits against the Enterprise app catalog
+  // (By App). Store apps update themselves, so only Enterprise apps are compared.
+  function ddAppDrift(app) {
+    const cat = mcApps.find((a) => a._source === 'Enterprise' && a.AppPackageId === app.ApplicationId);
+    if (!cat || app.Status !== 'Installed') return { rank: 2, html: '<span class="cell-na">—</span>', text: '' };
+    const cmp = ddCompareVersions(app.Version, cat.AppVersion);
+    if (cmp === null) return { rank: 1, html: `<span class="badge badge--neutral">Catalog ${esc(cat.AppVersion)}</span>`, text: 'catalog' };
+    if (cmp < 0) return { rank: 0, html: `<span class="badge badge--warn" title="The catalog has ${esc(cat.AppVersion)}">Older than catalog (${esc(cat.AppVersion)})</span>`, text: 'older than catalog' };
+    if (cmp > 0) return { rank: 1, html: `<span class="badge badge--zu-newer" title="The catalog has ${esc(cat.AppVersion)}">Newer than catalog (${esc(cat.AppVersion)})</span>`, text: 'newer than catalog' };
+    return { rank: 1, html: '<span class="badge badge--online">Matches catalog</span>', text: 'matches catalog' };
+  }
+
+  function ddExtraTable(kind, en) {
+    const na = '<span class="cell-na">—</span>';
+    if (!en.items.length) return '<span class="cell-na">Nothing reported for this device.</span>';
+
+    if (kind === 'installedApplications') {
+      const term = en.search.trim().toLowerCase();
+      const rows = en.items
+        .map((a) => ({ a, drift: ddAppDrift(a) }))
+        // Older-than-catalog first, then other catalog apps, then the rest by name.
+        .sort((x, y) => x.drift.rank - y.drift.rank || String(x.a.Name || '').localeCompare(String(y.a.Name || '')))
+        .map(({ a, drift }) => {
+          const text = `${a.Name || ''} ${a.ApplicationId || ''} ${a.Version || ''} ${a.Status || ''} ${drift.text}`.toLowerCase();
+          return `
+          <tr data-text="${esc(text)}"${term && !text.includes(term) ? ' class="hidden"' : ''}>
+            <td>${esc(a.Name) || na}</td>
+            <td class="cell-mono">${esc(a.ApplicationId) || na}</td>
+            <td>${esc(a.Version) || na}</td>
+            <td>${drift.html}</td>
+            <td>${esc(a.Status) || na}</td>
+            <td>${esc(formatBytes(a.SizeInBytes)) || na}</td>
+            <td class="cell-lastseen">${a.InstalledOn ? whenHtml(a.InstalledOn) : na}</td>
+          </tr>`;
+        }).join('');
+      const older = en.items.filter((a) => ddAppDrift(a).rank === 0).length;
+      return `
+        <div class="dd-extra-tools">
+          <input type="search" class="filter-input dd-extra-search" placeholder="Search name, package, version…"
+                 aria-label="Search installed applications" value="${esc(en.search)}">
+          <span class="cell-na">${older ? `${older} older than the catalog` : 'None older than the catalog'}${mcAppsLoaded ? '' : ' (catalog not loaded; versions not compared)'}</span>
+        </div>
+        <table class="printer-table dd-extra-table">
+          <thead><tr><th>Name</th><th>Package</th><th>Version</th><th>Against catalog</th><th>Status</th><th>Size</th><th>Installed</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    if (kind === 'compliancePolicies') {
+      return `
+        <table class="printer-table dd-extra-table">
+          <thead><tr><th>Policy</th><th>Status</th><th>Non-compliant since</th><th>Last check</th><th>Description</th></tr></thead>
+          <tbody>${en.items.map((c) => `
+          <tr>
+            <td>${esc(c.Name) || na}</td>
+            <td>${buildComplianceBadge(String(c.Status || ''))}</td>
+            <td class="cell-lastseen">${c.NonComplianceDate ? whenHtml(c.NonComplianceDate) : na}</td>
+            <td class="cell-lastseen">${c.LastComplianceCheckDate ? whenHtml(c.LastComplianceCheckDate) : na}</td>
+            <td>${esc(c.Description) || na}</td>
+          </tr>`).join('')}</tbody>
+        </table>`;
+    }
+
+    return `
+      <table class="printer-table dd-extra-table">
+        <thead><tr><th>Policy</th><th>Status</th><th>Direction</th><th>Activated</th><th>Deactivated</th></tr></thead>
+        <tbody>${en.items.map((f) => `
+        <tr>
+          <td>${esc(f.Name) || na}</td>
+          <td>${buildAssignmentPill(f.Status)}</td>
+          <td>${esc(f.Direction) || na}</td>
+          <td class="cell-lastseen">${f.ActivationDate ? whenHtml(f.ActivationDate) : na}</td>
+          <td class="cell-lastseen">${f.DeActivationDate ? whenHtml(f.DeActivationDate) : na}</td>
+        </tr>`).join('')}</tbody>
+      </table>`;
+  }
+
+  function buildDdExtraSection(deviceId, section) {
+    const en = ddExtraEntry(deviceId, section.kind);
+    let body = '';
+    if (en.open) {
+      if (en.status === 'loaded') body = ddExtraTable(section.kind, en);
+      else if (en.status === 'error') body = `<span class="cell-na">Could not load: ${esc(en.error)}</span>`;
+      else body = '<span class="cell-na">Loading&hellip;</span>';
+    }
+    return `
+      <div class="dd-extra" data-device="${esc(deviceId)}" data-kind="${section.kind}">
+        <button type="button" class="dd-extra-head" aria-expanded="${en.open}">
+          <span class="dd-extra-twisty">${en.open ? '▾' : '▸'}</span>${esc(section.label)}${en.status === 'loaded' ? ` <span class="cell-na">(${en.items.length})</span>` : ''}
+        </button>
+        ${en.open ? `<div class="dd-extra-body">${body}</div>` : ''}
+      </div>`;
+  }
+
+  function buildDdExtraSections(deviceId) {
+    return DD_EXTRA.map((s) => buildDdExtraSection(deviceId, s)).join('');
+  }
+
+  // Redraw one section wherever it is on the page (inline row and pop-up).
+  function refreshDdExtra(deviceId, kind) {
+    const section = DD_EXTRA.find((s) => s.kind === kind);
+    document.querySelectorAll(`.dd-extra[data-kind="${kind}"]`).forEach((elx) => {
+      if (elx.dataset.device === deviceId) elx.outerHTML = buildDdExtraSection(deviceId, section);
+    });
+  }
+
+  async function loadDdExtra(deviceId, kind) {
+    const en = ddExtraEntry(deviceId, kind);
+    en.status = 'loading';
+    refreshDdExtra(deviceId, kind);
+    try {
+      // Applications are compared with the By App catalog, so make sure it is loaded.
+      const catalog = kind === 'installedApplications' ? loadMcAppsIfNeeded().catch(() => {}) : null;
+      const res  = await fetch(`/api/mc/devices/${encodeURIComponent(deviceId)}/extra/${kind}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      await catalog;
+      en.items  = data.items || [];
+      en.status = 'loaded';
+    } catch (e) {
+      en.status = 'error';
+      en.error  = e.message;
+    }
+    refreshDdExtra(deviceId, kind);
+  }
+
+  function initDdExtra() {
+    document.addEventListener('click', (ev) => {
+      const head = ev.target.closest('.dd-extra-head');
+      if (!head) return;
+      const { device, kind } = head.closest('.dd-extra').dataset;
+      const en = ddExtraEntry(device, kind);
+      en.open = !en.open;
+      if (en.open && en.status !== 'loaded' && en.status !== 'loading') loadDdExtra(device, kind);
+      else refreshDdExtra(device, kind);
+    });
+    // Narrow the applications list as you type, without redrawing it.
+    document.addEventListener('input', (ev) => {
+      if (!ev.target.classList.contains('dd-extra-search')) return;
+      const sec  = ev.target.closest('.dd-extra');
+      const term = ev.target.value.trim().toLowerCase();
+      ddExtraEntry(sec.dataset.device, sec.dataset.kind).search = ev.target.value;
+      sec.querySelectorAll('tbody tr').forEach((tr) => tr.classList.toggle('hidden', !!term && !tr.dataset.text.includes(term)));
+    });
   }
 
   // Shared between the MobiControl tab's inline expanded row and the
@@ -2100,6 +2885,7 @@
         ${storageSection}
         ${securitySection}
         ${buildMcProfilesSection(data.profiles)}
+        ${buildDdExtraSections(deviceId)}
         ${attrsSection}
         ${buildMcTagsSection(deviceId, deviceName)}
         ${buildMcNotesSection(deviceId, deviceName)}
@@ -2333,6 +3119,9 @@
   let mcAppsSort = { key: null, dir: 'asc' };
   let mcAppsSavedViews = [];
   let mcAppsActiveViewId = null; // id of the saved view currently applied, or null for the default view
+  // Filters set by clicking the summary cards.
+  let mcAppsPlatform = '';      // 'android' | 'ios' | 'macos' | '' for every platform
+  let mcAppsConfigOnly = false; // only apps with a config schema
 
   // Generic click-to-open dropdown wiring (button toggles, outside click / Escape closes).
   function setupDropdown(btnId, dropdownId) {
@@ -2359,7 +3148,20 @@
 
   function initMcApps() {
     document.getElementById('mcapps-search').addEventListener('input', () => renderMcAppsTable(mcApps));
-    document.getElementById('mcapps-source-filter').addEventListener('change', () => renderMcAppsTable(mcApps));
+    mcAppsPanel.init();
+    onCardActivate(document.getElementById('stat-mcapps-total').closest('.summary-grid'), (card) => {
+      if (card === 'total') {
+        mcAppsPlatform = '';
+        mcAppsConfigOnly = false;
+        document.getElementById('mcapps-search').value = '';
+        mcAppsPanel.clear();
+      } else if (card === 'config') {
+        mcAppsConfigOnly = !mcAppsConfigOnly;
+      } else {
+        mcAppsPlatform = mcAppsPlatform === card ? '' : card;
+      }
+      renderMcAppsTable(mcApps);
+    });
 
     setupDropdown('mcapps-columns-btn', 'mcapps-columns-dropdown');
     setupDropdown('mcapps-views-btn', 'mcapps-views-dropdown');
@@ -2376,7 +3178,8 @@
         const cols = MCAPPS_COLUMNS.filter((c) => MCAPPS_EXPORT_VALUES[c.key] && !mcAppsHiddenCols.has(c.key));
         const apps = sortMcApps(filterMcApps(mcApps));
         const name = exportFileName('mobicontrol-apps',
-          [filterLabel(document.getElementById('mcapps-source-filter'))],
+          [platformLabel(mcAppsPlatform), mcAppsConfigOnly ? 'ConfigSchema' : '',
+            ...mcAppsPanel.labels()],
           document.getElementById('mcapps-search').value.trim());
         downloadCsvData(name, cols.map((c) => c.label), apps.map((a) => cols.map((c) => MCAPPS_EXPORT_VALUES[c.key](a))));
       });
@@ -2460,7 +3263,10 @@
   function currentMcAppsViewConfig() {
     return {
       search: document.getElementById('mcapps-search').value,
-      source: document.getElementById('mcapps-source-filter').value,
+      source: [...mcAppsFilter.values],
+      status: [...mcAppsStatusFilter.values],
+      platform: mcAppsPlatform,
+      configOnly: mcAppsConfigOnly,
       sortKey: mcAppsSort.key,
       sortDir: mcAppsSort.dir,
       hiddenCols: [...mcAppsHiddenCols],
@@ -2469,8 +3275,11 @@
 
   function applyMcAppsViewConfig(config, viewId) {
     document.getElementById('mcapps-search').value = config.search || '';
-    document.getElementById('mcapps-source-filter').value = config.source || '';
-    mcAppsSort = { key: config.sortKey || null, dir: config.sortDir || 'asc' };
+    mcAppsFilter.fromSaved(config.source);
+    mcAppsStatusFilter.fromSaved(config.status);
+    mcAppsPlatform = config.platform || '';
+    mcAppsConfigOnly = !!config.configOnly;
+    mcAppsSort ={ key: config.sortKey || null, dir: config.sortDir || 'asc' };
     mcAppsHiddenCols = new Set(config.hiddenCols || []);
     mcAppsActiveViewId = viewId != null ? String(viewId) : null;
     renderMcAppsColumnsMenu();
@@ -2604,7 +3413,9 @@
     const match = (referenceId && mcApps.find((a) => a.ReferenceId === referenceId))
       || mcApps.find((a) => a.AppPackageId === packageId || a.StrongId === packageId);
     document.getElementById('mcapps-search').value = match ? (match.AppPackageId || match.AppName || '') : (packageId || '');
-    document.getElementById('mcapps-source-filter').value = '';
+    mcAppsPanel.clear();
+    mcAppsPlatform = '';
+    mcAppsConfigOnly = false;
     mcAppsExpandedId = match ? (match.ReferenceId || match.AppPackageId) : null;
     renderMcAppsTable(mcApps);
   }
@@ -2704,13 +3515,24 @@
     document.getElementById('stat-mcapps-android').textContent       = androidCount;
     document.getElementById('stat-mcapps-ios').textContent           = iosCount;
     document.getElementById('stat-mcapps-macos').textContent         = macCount;
+
+    // Mark the cards whose filter is on.
+    document.querySelectorAll('#tab-mcapps .card--clickable[aria-pressed]').forEach((cardEl) => {
+      const on = cardEl.dataset.card === 'config' ? mcAppsConfigOnly : cardEl.dataset.card === mcAppsPlatform;
+      cardEl.classList.toggle('is-active', on);
+      cardEl.setAttribute('aria-pressed', on);
+    });
   }
 
-  // The apps left after the source filter and search box — used by the table and the CSV export.
+  // The apps left after the card filters (platform, config schema), the source
+  // filter and the search box — used by the table and the CSV export.
   function filterMcApps(apps) {
     const term     = document.getElementById('mcapps-search').value.trim().toLowerCase();
-    const source   = document.getElementById('mcapps-source-filter').value;
-    const bySource = source ? apps.filter((a) => a._source === source) : apps;
+    const bySource = apps.filter((a) =>
+      (!mcAppsFilter.values.size || mcAppsFilter.values.has(a._source)) &&
+      (!mcAppsStatusFilter.values.size || mcAppsStatusFilter.values.has(mcAppStatusText(a))) &&
+      (!mcAppsPlatform || a.platform === mcAppsPlatform) &&
+      (!mcAppsConfigOnly || a.AppConfigurationSchema));
     if (!term) return bySource;
     return bySource.filter((a) => {
       const id     = a.ReferenceId || a.AppPackageId || '';
@@ -2723,8 +3545,52 @@
     });
   }
 
+  // ─── Filters panel (By App) ──────────────────────────────────────────────────
+  // One filter so far: Source. Several can be ticked (any of them matches).
+  const MCAPPS_SOURCES = [
+    { key: 'Enterprise',      label: 'Enterprise' },
+    { key: 'GooglePlayStore', label: 'Google Play' },
+    { key: 'AppleAppStore',   label: 'App Store' },
+  ];
+
+  function mcAppsSourceLabel(key) {
+    const s = MCAPPS_SOURCES.find((x) => x.key === key);
+    return s ? s.label : key;
+  }
+
+  const mcAppsFilter = makeTickFilter({
+    key: 'source',
+    label: 'Source',
+    text: mcAppsSourceLabel,
+    // The count beside a source is how many apps have it under the card filters that are on.
+    options: () => {
+      const scope = mcApps.filter((a) =>
+        (!mcAppsPlatform || a.platform === mcAppsPlatform) &&
+        (!mcAppsConfigOnly || a.AppConfigurationSchema));
+      return MCAPPS_SOURCES.map((s) => ({ value: s.key, count: scope.filter((a) => a._source === s.key).length }));
+    },
+  });
+
+  function mcAppStatusText(a) {
+    const st = mcAppActiveStatus[a.ReferenceId || a.AppPackageId || ''];
+    return st && st.active ? 'Active' : 'Inactive';
+  }
+
+  const mcAppsStatusFilter = makeTickFilter({
+    key: 'status',
+    label: 'Status',
+    options: () => ['Active', 'Inactive'].map((v) => ({ value: v, count: mcApps.filter((a) => mcAppStatusText(a) === v).length })),
+  });
+
+  const mcAppsPanel = makeFilterPanel({
+    prefix: 'mcapps',
+    filters: [mcAppsFilter, mcAppsStatusFilter],
+    onChange: () => renderMcAppsTable(mcApps),
+  });
+
   function renderMcAppsTable(apps) {
     updateMcAppsStats(apps);
+    mcAppsPanel.renderSummary();
 
     const body      = document.getElementById('mcapps-table-body');
     const noResults = document.getElementById('mcapps-no-results');
@@ -3637,7 +4503,7 @@
   // devices are shown side by side; more than that (a whole group) is shown as
   // the reference against what most of the others have, so the odd one out
   // stands out. Everything is read-only.
-  const CMP_COLUMN_LIMIT = 4;
+  const CMP_COLUMN_LIMIT = 8;             // above this, the summary layout (the table scrolls sideways before then)
   const CMP_CONCURRENCY  = 6;             // MobiControl requests in flight at once
   const CMP_CACHE_MS     = 5 * 60 * 1000;
   const CMP_NONE         = '—';
@@ -3745,13 +4611,19 @@
     }
   }
 
-  function cmpTitle() {
+  // The title stays plain: device names are full of " - ", which reads badly
+  // strung together with more dashes. Who is compared with whom goes on its own
+  // line (cmpSubtitle), e.g. "Aggregation - 001 (reference) against Receiving - 003 and VA - 003".
+  function cmpTitle() { return 'Compare devices'; }
+
+  function cmpSubtitle() {
     const ref    = cmpDevice(cmp.ids[0]);
-    const others = cmp.ids.length - 1;
-    if (cmp.context) return `Compare — ${ref.name} vs ${cmp.context}`;
-    return others === 1
-      ? `Compare — ${ref.name} vs ${cmpDevice(cmp.ids[1]).name}`
-      : `Compare — ${ref.name} vs ${others} other devices`;
+    const others = cmp.ids.slice(1).map((id) => cmpDevice(id).name);
+    let against;
+    if (cmp.context) against = cmp.context;
+    else if (others.length > 3) against = `${others.length} other devices`;
+    else against = others.length > 1 ? `${others.slice(0, -1).join(', ')} and ${others[others.length - 1]}` : others[0];
+    return `${ref.name} (reference) against ${against}`;
   }
 
   // "FactoryResetProtectionSection" → "Factory Reset Protection"
@@ -3866,7 +4738,10 @@
         const others = cmp.ids.slice(1).map((id) => it.values[id]);
         const counts = new Map();
         others.forEach((v) => counts.set(v, (counts.get(v) || 0) + 1));
-        it.typical      = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+        // On a tie the reference's own value counts as the typical one, so the
+        // reference is only "out of step" when most of the others really differ.
+        const refVal    = it.values[refId];
+        it.typical      = [...counts.entries()].sort((a, b) => b[1] - a[1] || (b[0] === refVal) - (a[0] === refVal))[0][0];
         it.typicalCount = counts.get(it.typical);
         it.diff         = new Set(Object.values(it.values)).size > 1;
         it.refOut       = it.values[refId] !== it.typical; // the reference is the one out of step
@@ -3903,15 +4778,23 @@
 
     const rowHtml = (it) => {
       const refVal = it.values[ref.id];
-      const cls    = `${it.diff ? (it.refOut ? 'cmp-row--out' : 'cmp-row--diff') : ''}${it.indent ? ' cmp-child' : ''}`;
-      const cell   = (v, flag) => `<td${flag ? ' class="cmp-cell--diff"' : ''}>${v === CMP_NONE || v === 'Not present' || v === CMP_UNAVAILABLE ? `<span class="cell-na">${esc(v)}</span>` : esc(v)}</td>`;
+      const cls    = it.indent ? 'cmp-child' : '';
+      // The colour is on the cell, not the row. `state` is how the value sits
+      // against the reference: 'diff' (amber), 'same' (green) or '' (plain,
+      // the reference's own column). "Not present" always gets its own marker:
+      // a row only exists because some device has the item, so it is a gap.
+      const cell   = (v, state) => {
+        if (v === 'Not present') return '<td><span class="cmp-missing">Not present</span></td>';
+        const inner = v === CMP_NONE || v === CMP_UNAVAILABLE ? `<span class="cell-na">${esc(v)}</span>` : esc(v);
+        return `<td${state ? ` class="cmp-cell--${state}"` : ''}>${inner}</td>`;
+      };
       if (columns) {
-        return `<tr class="${cls}"><td>${esc(it.label)}</td>${devs.map((d, i) => cell(it.values[d.id], i > 0 && it.values[d.id] !== refVal)).join('')}</tr>`;
+        return `<tr class="${cls}"><td>${esc(it.label)}</td>${devs.map((d, i) => cell(it.values[d.id], i === 0 ? '' : it.values[d.id] !== refVal ? 'diff' : 'same')).join('')}</tr>`;
       }
       const outliers = devs.slice(1).filter((d) => it.values[d.id] !== it.typical);
       const names    = outliers.map((d) => `${d.name} (${it.values[d.id]})`);
       const shown    = names.slice(0, 3).join(', ') + (names.length > 3 ? `, +${names.length - 3} more` : '');
-      return `<tr class="${cls}"><td>${esc(it.label)}</td>${cell(refVal, it.refOut)}` +
+      return `<tr class="${cls}"><td>${esc(it.label)}</td>${cell(refVal, it.refOut ? 'diff' : '')}` +
         `<td>${esc(it.typical)} <span class="cmp-note">${it.typicalCount} of ${devs.length - 1}</span></td>` +
         `<td title="${esc(names.join('\n'))}">${names.length ? esc(shown) : '<span class="cell-na">None</span>'}</td></tr>`;
     };
@@ -3940,7 +4823,15 @@
          </label>`
       : '';
 
+    const legend = `
+      <div class="cmp-legend">
+        <span class="cmp-key"><span class="cmp-key-diff">Amber</span> ${columns ? 'differs from the reference' : 'the reference differs from most of the others'}</span>
+        <span class="cmp-key"><span class="cmp-missing">Not present</span> missing on that device</span>
+        ${columns ? '<span class="cmp-key"><span class="cmp-key-same">Green</span> same as the reference</span>' : ''}
+      </div>`;
+
     e.body.innerHTML = `
+      <div class="cmp-subtitle">${esc(cmpSubtitle())}</div>
       <div class="cmp-toolbar">
         <span class="cmp-summary">${total
           ? `${total} difference${total === 1 ? '' : 's'} across ${withDiff} section${withDiff === 1 ? '' : 's'}`
@@ -3952,6 +4843,7 @@
         <button type="button" class="btn btn--sm" id="cmp-copy-btn">Copy summary</button>
         <button type="button" class="btn btn--sm" id="cmp-csv-btn">Export CSV</button>
       </div>
+      ${total ? legend : ''}
       ${sectionsHtml}`;
   }
 
@@ -3961,7 +4853,7 @@
     const ref     = devs[0];
     const columns = devs.length <= CMP_COLUMN_LIMIT;
     const total   = cmp.sections.reduce((n, s) => n + s.diffCount, 0);
-    const lines   = [`Device comparison: ${cmpTitle().replace(/^Compare — /, '')}`, `${total} difference${total === 1 ? '' : 's'}`];
+    const lines   = [`Device comparison: ${cmpSubtitle()}`, `${total} difference${total === 1 ? '' : 's'}`];
     cmp.sections.filter((s) => s.diffCount).forEach((s) => {
       lines.push('', `[${s.label}]`);
       s.items.filter((it) => it.diff).forEach((it) => {
@@ -4745,9 +5637,56 @@
     lastModified: (p) => csvDateTime(p.LastModified),
   };
 
+  // ─── Filters panel (Profiles) ────────────────────────────────────────────────
+  // One filter so far: Platform (the profile's device family).
+  const profileFilter = makeTickFilter({
+    key: 'platform',
+    label: 'Platform',
+    text: platformLabel,
+    options: () => familyOptions(profilesTab.all, (p) => p.DeviceFamily, profileFilter.values),
+  });
+
+  const profileStatusFilter = makeTickFilter({
+    key: 'status',
+    label: 'Status',
+    options: () => familyOptions(profilesTab.all, (p) => p.Status, profileStatusFilter.values),
+  });
+
+  // Profiles with an error or an unfinished version (the Needs Attention card).
+  const PROFILE_ATTENTION = 'Needs attention';
+  const profileNeedsAttention = (p) => !!(p.HasError || p.HasIncompleteVersion);
+  const profileHealthFilter = makeTickFilter({
+    key: 'health',
+    label: 'Health',
+    options: () => [{ value: PROFILE_ATTENTION, count: profilesTab.all.filter(profileNeedsAttention).length }],
+  });
+
+  const profilePanel = makeFilterPanel({
+    prefix: 'profiles',
+    filters: [profileFilter, profileStatusFilter, profileHealthFilter],
+    onChange: () => renderProfilesList(),
+  });
+
   function initProfilesList() {
     document.getElementById('profiles-list-search').addEventListener('input', renderProfilesList);
-    document.getElementById('profiles-list-family-filter').addEventListener('change', renderProfilesList);
+    profilePanel.init();
+    // A platform card shows just that platform's profiles; Total shows them all again.
+    onCardActivate(document.getElementById('profiles-summary-grid'), (card) => {
+      if (card === 'total') {
+        profilePanel.clear();
+        document.getElementById('profiles-list-search').value = '';
+      } else if (card === 'assigned') {
+        profileStatusFilter.toggleExactly(['Assigned']);
+      } else if (card === 'disabled') {
+        profileStatusFilter.toggleExactly(['Disabled', 'Draft']);
+      } else if (card === 'attention') {
+        profileHealthFilter.toggleExactly([PROFILE_ATTENTION]);
+      } else {
+        const only = profileFilter.values.size === 1 && profileFilter.values.has(card);
+        profileFilter.values = new Set(only ? [] : [card]);
+      }
+      renderProfilesList();
+    });
     document.getElementById('profiles-back-btn').addEventListener('click', showProfilesList);
 
     // Column and view management for Profiles
@@ -4759,19 +5698,81 @@
       profilesCsvBtn.addEventListener('click', () => {
         const cols = profileColumns.filter((c) => !viewStates.profiles.hidden.has(c.key));
         const name = exportFileName('mobicontrol-profiles',
-          [filterLabel(document.getElementById('profiles-list-family-filter'))],
+          profilePanel.labels(),
           document.getElementById('profiles-list-search').value.trim());
         downloadCsvData(name, cols.map((c) => c.label),
           profilesFilteredSorted().map((p) => cols.map((c) => PROFILE_EXPORT_VALUES[c.key](p))));
       });
     }
 
+    // Every profile on screen (the filtered list) with all of its configurations, in one JSON file.
+    // Both buttons read every profile on screen (the filtered list) with all of
+    // its configurations; `save` then writes them out. The button counts up
+    // while it works.
+    const wireProfilesExport = (btnId, save) => {
+      const btn = document.getElementById(btnId);
+      if (!btn) return;
+      btn.addEventListener('click', async () => {
+        const list = profilesFilteredSorted();
+        if (!list.length) return;
+        const label = btn.textContent;
+        btn.disabled = true;
+        try {
+          const profiles = [];
+          let done = 0;
+          const queue = [...list.entries()];
+          // Four at a time, so MobiControl is not hit with every request at once.
+          await Promise.all(Array.from({ length: 4 }, async () => {
+            while (queue.length) {
+              const [i, p] = queue.shift();
+              profiles[i] = await fetchProfileExport(p);
+              btn.textContent = `Exporting ${++done}/${list.length}…`;
+            }
+          }));
+          const failed = profiles.filter((p) => p.error);
+          const fileName = (base, ext) => exportFileName(base, profilePanel.labels(),
+            document.getElementById('profiles-list-search').value.trim()).replace(/\.csv$/, `.${ext}`);
+          save(profiles, fileName);
+          if (failed.length) {
+            showError(document.getElementById('profiles-error-banner'), document.getElementById('profiles-error-message'),
+              `${failed.length} of ${profiles.length} profiles could not be read and are marked with an error in the export: ${failed.map((p) => p.name).join(', ')}`);
+          }
+        } finally {
+          btn.disabled = false;
+          btn.textContent = label;
+        }
+      });
+    };
+
+    // One JSON file holding all of them.
+    wireProfilesExport('profiles-configs-btn', (profiles, fileName) => {
+      downloadJsonFile(fileName('mobicontrol-profile-configs', 'json'),
+        { exportedAt: new Date().toISOString(), profileCount: profiles.length, profiles });
+    });
+
+    // One JSON file per profile (the same file Export Profile makes), in a ZIP.
+    wireProfilesExport('profiles-zip-btn', (profiles, fileName) => {
+      const zipName = askFileName(fileName('mobicontrol-profiles', 'zip'), 'zip');
+      if (zipName === null) return;
+      const exportedAt = new Date().toISOString();
+      const used = new Set();
+      const files = profiles.map((p) => {
+        const base = String(p.name || p.referenceId || 'profile').trim().replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/[. ]+$/, '') || 'profile';
+        // Two profiles with the same name get "-2", "-3"… so neither is lost.
+        let name = base;
+        for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base}-${n}`;
+        used.add(name.toLowerCase());
+        return { name: `${name}.json`, text: JSON.stringify({ exportedAt, profileCount: 1, profiles: [p] }, null, 2) };
+      });
+      downloadBlob(zipName, zipBlob(files));
+    });
+
     const profilesSaveViewBtn = document.getElementById('profiles-save-view-btn');
     if (profilesSaveViewBtn) {
       profilesSaveViewBtn.addEventListener('click', () => {
         saveView('profiles', renderProfilesViewsMenu, () => ({
           search: document.getElementById('profiles-list-search').value,
-          family: document.getElementById('profiles-list-family-filter').value,
+          family: [...profileFilter.values], status: [...profileStatusFilter.values], health: [...profileHealthFilter.values],
           sortKey: profilesTab.sort.key,
           sortDir: profilesTab.sort.dir,
           hiddenCols: [...viewStates.profiles.hidden],
@@ -4828,7 +5829,7 @@
     if (defaultBtn) {
       defaultBtn.addEventListener('click', () => {
         document.getElementById('profiles-list-search').value = '';
-        document.getElementById('profiles-list-family-filter').value = '';
+        profilePanel.clear();
         viewStates.profiles.hidden.clear();
         profilesTab.sort = { key: null, dir: 'asc' };
         viewStates.profiles.activeId = null;
@@ -4844,7 +5845,9 @@
         const view = viewStates.profiles.views.find((v) => String(v.id) === btn.dataset.profilesViewId);
         if (!view) return;
         document.getElementById('profiles-list-search').value = view.config.search || '';
-        document.getElementById('profiles-list-family-filter').value = view.config.family || '';
+        profileFilter.fromSaved(view.config.family);
+        profileStatusFilter.fromSaved(view.config.status);
+        profileHealthFilter.fromSaved(view.config.health);
         viewStates.profiles.hidden = new Set(view.config.hiddenCols || []);
         profilesTab.sort = { key: view.config.sortKey || null, dir: view.config.sortDir || 'asc' };
         viewStates.profiles.activeId = String(view.id);
@@ -4881,7 +5884,7 @@
       e.stopPropagation();
       saveView('profiles', renderProfilesViewsMenu, () => ({
         search: document.getElementById('profiles-list-search').value,
-        family: document.getElementById('profiles-list-family-filter').value,
+        family: [...profileFilter.values], status: [...profileStatusFilter.values], health: [...profileHealthFilter.values],
         sortKey: profilesTab.sort.key,
         sortDir: profilesTab.sort.dir,
         hiddenCols: [...viewStates.profiles.hidden],
@@ -4911,8 +5914,6 @@
       profilesTab.lastUpdatedText = data.lastUpdated ? new Date(data.lastUpdated).toLocaleTimeString() : new Date().toLocaleTimeString();
       if (activeTab === 'profiles') elLastUpdated.textContent = profilesTab.lastUpdatedText;
 
-      populateSelectFromData(document.getElementById('profiles-list-family-filter'), profilesTab.all.map((p) => p.DeviceFamily), platformLabel);
-
       updateProfilesStats(profilesTab.all);
       renderProfilesList();
     } catch (e) {
@@ -4937,7 +5938,8 @@
     });
     const familyCardsEl = document.getElementById('profiles-family-cards');
     familyCardsEl.innerHTML = Object.keys(familyCounts).sort().map((fam) => `
-      <div class="card card--neutral">
+      <div class="card card--platform platform-chip--${mcPlatformKey({ platform: fam })} card--clickable"
+           data-card="${esc(fam)}" role="button" tabindex="0" aria-pressed="false">
         <div class="card-label">${esc(platformLabel(fam))}</div>
         <div class="card-value">${familyCounts[fam]}</div>
       </div>`).join('');
@@ -4947,10 +5949,11 @@
   // used by the table and the CSV export.
   function profilesFilteredSorted() {
     const term   = document.getElementById('profiles-list-search').value.trim().toLowerCase();
-    const family = document.getElementById('profiles-list-family-filter').value;
 
     let filtered = profilesTab.all;
-    if (family) filtered = filtered.filter((p) => p.DeviceFamily === family);
+    if (profileFilter.values.size) filtered = filtered.filter((p) => profileFilter.values.has(p.DeviceFamily));
+    if (profileStatusFilter.values.size) filtered = filtered.filter((p) => profileStatusFilter.values.has(p.Status));
+    if (profileHealthFilter.values.size) filtered = filtered.filter(profileNeedsAttention);
     if (term)   filtered = filtered.filter((p) => (p.Name || '').toLowerCase().includes(term));
 
     const { key, dir } = profilesTab.sort;
@@ -4967,6 +5970,17 @@
     const tbody   = document.getElementById('profiles-list-table-body');
     const noRes   = document.getElementById('profiles-list-no-results');
     const sorted  = profilesFilteredSorted();
+
+    profilePanel.renderSummary();
+    markCard('profiles-summary-grid', 'assigned', profileStatusFilter.isExactly(['Assigned']));
+    markCard('profiles-summary-grid', 'disabled', profileStatusFilter.isExactly(['Disabled', 'Draft']));
+    markCard('profiles-summary-grid', 'attention', profileHealthFilter.values.size > 0);
+    // Mark the platform cards whose filter is on.
+    document.querySelectorAll('#profiles-family-cards .card--clickable').forEach((cardEl) => {
+      const on = profileFilter.values.has(cardEl.dataset.card);
+      cardEl.classList.toggle('is-active', on);
+      cardEl.setAttribute('aria-pressed', on);
+    });
 
     if (!profilesTab.all.length) {
       noRes.classList.add('hidden');
@@ -5014,6 +6028,39 @@
     return '<span class="badge badge--compliance-ok">Information</span>';
   }
 
+  // One profile as it goes into an export file: what it is, then every
+  // configuration in it, exactly as MobiControl returns them.
+  function profileExportEntry(profile, configurations) {
+    return {
+      name: profile.Name || '',
+      referenceId: profile.ReferenceId || '',
+      deviceFamily: profile.DeviceFamily || '',
+      status: profile.Status || '',
+      activeVersion: profile.ActiveVersionNumber ?? null,
+      lastModified: profile.LastModified || null,
+      lastModifiedBy: profile.LastModifiedBy || '',
+      configurationCount: configurations.length,
+      profile,
+      configurations,
+    };
+  }
+
+  // `listRow` is the profile's row from the list; it stands in for the detail
+  // when a call fails, and the entry then carries the error.
+  async function fetchProfileExport(listRow) {
+    const id = encodeURIComponent(listRow.ReferenceId);
+    try {
+      const [profRes, payRes] = await Promise.all([fetch(`/api/mc/profiles/${id}`), fetch(`/api/mc/profiles/${id}/payloads`)]);
+      const profData = await profRes.json();
+      const payData  = await payRes.json();
+      if (!profRes.ok) throw new Error(profData.error || `Profile request failed (${profRes.status})`);
+      if (!payRes.ok)  throw new Error(payData.error || `Configurations request failed (${payRes.status})`);
+      return profileExportEntry(profData.profile || listRow, (payData.payloadInfo || {}).Payloads || []);
+    } catch (e) {
+      return { ...profileExportEntry(listRow, []), error: e.message };
+    }
+  }
+
   async function fetchProfileDetail(referenceId, name) {
     const banner  = document.getElementById('profiles-error-banner');
     const message = document.getElementById('profiles-error-message');
@@ -5044,6 +6091,7 @@
           <div class="detail-profile-header" style="margin-bottom:12px;">
             ${statusBad ? '<span class="profile-status-bad">⚠</span> ' : ''}<strong style="font-size:1.05rem;">${esc(profile.Name || name)}</strong>
             <span class="badge${statusBad ? ' badge--compliance-unknown' : ' badge--online'}">${esc(profile.Status) || '—'}</span>
+            ${payloadsRes.ok ? '<button type="button" class="btn btn--sm export-profile-btn" style="margin-left:auto;" title="Save this profile and all of its configurations as one JSON file">Export Profile</button>' : ''}
           </div>
           ${profile.Description ? `<p>${esc(profile.Description)}</p>` : ''}
 
@@ -5109,6 +6157,14 @@
             </table>` : '<span class="cell-na">No logs available</span>'}
         </div>`;
 
+      const exportProfileBtn = detailEl.querySelector('.export-profile-btn');
+      if (exportProfileBtn) {
+        exportProfileBtn.addEventListener('click', () => {
+          const base = exportFileName(`${profile.Name || name}-profile`, []).replace('-all-', '-').replace(/\.csv$/, '.json');
+          downloadJsonFile(base, { exportedAt: new Date().toISOString(), profileCount: 1, profiles: [profileExportEntry(profile, configurations)] });
+        });
+      }
+
       detailEl.querySelectorAll('.view-config-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           const c = configurations[Number(btn.dataset.configIndex)];
@@ -5153,10 +6209,46 @@
     lastModified: (p) => csvDateTime(p.LastModified),
   };
 
+  // ─── Filters panel (By Policy) ───────────────────────────────────────────────
+  // One filter so far: Platform (the policy's family).
+  const appPolicyFilter = makeTickFilter({
+    key: 'platform',
+    label: 'Platform',
+    text: platformLabel,
+    options: () => familyOptions(appPoliciesTab.all, (p) => p.Family, appPolicyFilter.values),
+  });
+
+  const appPolicyStatusFilter = makeTickFilter({
+    key: 'status',
+    label: 'Status',
+    options: () => familyOptions(appPoliciesTab.all, (p) => p.Status, appPolicyStatusFilter.values),
+  });
+
+  const appPolicyPanel = makeFilterPanel({
+    prefix: 'apppolicies',
+    filters: [appPolicyFilter, appPolicyStatusFilter],
+    onChange: () => renderAppPoliciesList(),
+  });
+
   function initAppPoliciesList() {
     document.getElementById('apppolicies-list-search').addEventListener('input', renderAppPoliciesList);
-    document.getElementById('apppolicies-list-family-filter').addEventListener('change', renderAppPoliciesList);
+    appPolicyPanel.init();
     document.getElementById('apppolicies-back-btn').addEventListener('click', showAppPoliciesList);
+    // A platform card shows just that platform's policies; Total shows them all again.
+    onCardActivate(document.getElementById('apppolicies-summary-grid'), (card) => {
+      if (card === 'total') {
+        appPolicyPanel.clear();
+        document.getElementById('apppolicies-list-search').value = '';
+      } else if (card === 'assigned') {
+        appPolicyStatusFilter.toggleExactly(['Assigned']);
+      } else if (card === 'disabled') {
+        appPolicyStatusFilter.toggleExactly(['Disabled', 'Draft']);
+      } else {
+        const only = appPolicyFilter.values.size === 1 && appPolicyFilter.values.has(card);
+        appPolicyFilter.values = new Set(only ? [] : [card]);
+      }
+      renderAppPoliciesList();
+    });
 
     // Column and view management for App Policies
     renderColumnsDropdown('apppolicies', apppoliciesColumns, viewStates.apppolicies.hidden);
@@ -5167,7 +6259,7 @@
       apppoliciesCsvBtn.addEventListener('click', () => {
         const cols = apppoliciesColumns.filter((c) => !viewStates.apppolicies.hidden.has(c.key));
         const name = exportFileName('mobicontrol-apppolicies',
-          [filterLabel(document.getElementById('apppolicies-list-family-filter'))],
+          appPolicyPanel.labels(),
           document.getElementById('apppolicies-list-search').value.trim());
         downloadCsvData(name, cols.map((c) => c.label),
           appPoliciesFilteredSorted().map((p) => cols.map((c) => APPPOLICY_EXPORT_VALUES[c.key](p))));
@@ -5179,7 +6271,7 @@
       apppoliciesSaveViewBtn.addEventListener('click', () => {
         saveView('apppolicies', renderAppPoliciesViewsMenu, () => ({
           search: document.getElementById('apppolicies-list-search').value,
-          family: document.getElementById('apppolicies-list-family-filter').value,
+          family: [...appPolicyFilter.values], status: [...appPolicyStatusFilter.values],
           sortKey: appPoliciesTab.sort.key,
           sortDir: appPoliciesTab.sort.dir,
           hiddenCols: [...viewStates.apppolicies.hidden],
@@ -5236,7 +6328,7 @@
     if (defaultBtn) {
       defaultBtn.addEventListener('click', () => {
         document.getElementById('apppolicies-list-search').value = '';
-        document.getElementById('apppolicies-list-family-filter').value = '';
+        appPolicyPanel.clear();
         viewStates.apppolicies.hidden.clear();
         appPoliciesTab.sort = { key: null, dir: 'asc' };
         viewStates.apppolicies.activeId = null;
@@ -5252,7 +6344,8 @@
         const view = viewStates.apppolicies.views.find((v) => String(v.id) === btn.dataset.apppoliciesViewId);
         if (!view) return;
         document.getElementById('apppolicies-list-search').value = view.config.search || '';
-        document.getElementById('apppolicies-list-family-filter').value = view.config.family || '';
+        appPolicyFilter.fromSaved(view.config.family);
+        appPolicyStatusFilter.fromSaved(view.config.status);
         viewStates.apppolicies.hidden = new Set(view.config.hiddenCols || []);
         appPoliciesTab.sort = { key: view.config.sortKey || null, dir: view.config.sortDir || 'asc' };
         viewStates.apppolicies.activeId = String(view.id);
@@ -5289,7 +6382,7 @@
       e.stopPropagation();
       saveView('apppolicies', renderAppPoliciesViewsMenu, () => ({
         search: document.getElementById('apppolicies-list-search').value,
-        family: document.getElementById('apppolicies-list-family-filter').value,
+        family: [...appPolicyFilter.values], status: [...appPolicyStatusFilter.values],
         sortKey: appPoliciesTab.sort.key,
         sortDir: appPoliciesTab.sort.dir,
         hiddenCols: [...viewStates.apppolicies.hidden],
@@ -5319,8 +6412,6 @@
       appPoliciesTab.lastUpdatedText = data.lastUpdated ? new Date(data.lastUpdated).toLocaleTimeString() : new Date().toLocaleTimeString();
       if (activeTab === 'apppolicies') elLastUpdated.textContent = appPoliciesTab.lastUpdatedText;
 
-      populateSelectFromData(document.getElementById('apppolicies-list-family-filter'), appPoliciesTab.all.map((p) => p.Family), platformLabel);
-
       updateAppPoliciesStats(appPoliciesTab.all);
       renderAppPoliciesList();
     } catch (e) {
@@ -5342,7 +6433,8 @@
       familyCounts[fam] = (familyCounts[fam] || 0) + 1;
     });
     document.getElementById('apppolicies-family-cards').innerHTML = Object.keys(familyCounts).sort().map((fam) => `
-      <div class="card card--neutral">
+      <div class="card card--platform platform-chip--${mcPlatformKey({ platform: fam })} card--clickable"
+           data-card="${esc(fam)}" role="button" tabindex="0" aria-pressed="false">
         <div class="card-label">${esc(platformLabel(fam))}</div>
         <div class="card-value">${familyCounts[fam]}</div>
       </div>`).join('');
@@ -5352,10 +6444,10 @@
   // shown — used by the table and the CSV export.
   function appPoliciesFilteredSorted() {
     const term   = document.getElementById('apppolicies-list-search').value.trim().toLowerCase();
-    const family = document.getElementById('apppolicies-list-family-filter').value;
 
     let filtered = appPoliciesTab.all;
-    if (family) filtered = filtered.filter((p) => p.Family === family);
+    if (appPolicyFilter.values.size) filtered = filtered.filter((p) => appPolicyFilter.values.has(p.Family));
+    if (appPolicyStatusFilter.values.size) filtered = filtered.filter((p) => appPolicyStatusFilter.values.has(p.Status));
     if (term)   filtered = filtered.filter((p) => (p.Name || '').toLowerCase().includes(term));
 
     const { key, dir } = appPoliciesTab.sort;
@@ -5372,6 +6464,16 @@
     const tbody  = document.getElementById('apppolicies-list-table-body');
     const noRes  = document.getElementById('apppolicies-list-no-results');
     const sorted = appPoliciesFilteredSorted();
+
+    appPolicyPanel.renderSummary();
+    markCard('apppolicies-summary-grid', 'assigned', appPolicyStatusFilter.isExactly(['Assigned']));
+    markCard('apppolicies-summary-grid', 'disabled', appPolicyStatusFilter.isExactly(['Disabled', 'Draft']));
+    // Mark the platform cards whose filter is on.
+    document.querySelectorAll('#apppolicies-family-cards .card--clickable').forEach((cardEl) => {
+      const on = appPolicyFilter.values.has(cardEl.dataset.card);
+      cardEl.classList.toggle('is-active', on);
+      cardEl.setAttribute('aria-pressed', on);
+    });
 
     if (!appPoliciesTab.all.length) {
       noRes.classList.add('hidden');
@@ -5926,7 +7028,7 @@
           p.responseTime ? `${p.responseTime}ms` : '',
           p.checkedAt ? new Date(p.checkedAt).toLocaleString() : '',
         ]);
-        downloadCsvData('portals.csv', headers, rows);
+        downloadCsvData(exportFileName('portals', []), headers, rows);
       });
     }
 
@@ -7288,6 +8390,7 @@
     initDeviceCompareModal();
     initConfigViewerModal();
     initDeviceDetailModal();
+    initDdExtra();
     initProfilesList();
     initAppPoliciesList();
     initZebraUpdates();

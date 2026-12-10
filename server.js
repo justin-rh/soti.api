@@ -1217,6 +1217,32 @@ app.get('/api/mc/devices/:id/detail', async (req, res) => {
   }
 });
 
+// Extra per-device lists for the device detail view, read straight from
+// MobiControl: everything installed on the device (not only what a policy put
+// there), its compliance policies and its file sync policies. Read-only.
+const MC_DEVICE_EXTRA_KINDS = ['installedApplications', 'compliancePolicies', 'fileSyncPolicies'];
+app.get('/api/mc/devices/:id/extra/:kind', async (req, res) => {
+  if (!MC_BASE_URL || !MC_CLIENT_ID || !MC_CLIENT_SECRET || !MC_USERNAME || !MC_PASSWORD) {
+    return res.status(503).json({ error: 'MobiControl credentials not fully configured in .env (need MC_CLIENT_ID, MC_CLIENT_SECRET, MC_USERNAME, MC_PASSWORD)' });
+  }
+  if (!MC_DEVICE_EXTRA_KINDS.includes(req.params.kind)) {
+    return res.status(404).json({ error: `Unknown device list: ${req.params.kind}` });
+  }
+  try {
+    const token = await getMcToken();
+    const mcRes = await fetch(
+      `${MC_BASE_URL}/MobiControl/api/devices/${encodeURIComponent(req.params.id)}/${req.params.kind}`,
+      { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } });
+    const text = await mcRes.text();
+    if (!mcRes.ok) return res.status(mcRes.status).json({ error: `MC ${req.params.kind} fetch failed (${mcRes.status}): ${text}` });
+    const items = text ? JSON.parse(text) : [];
+    res.json({ items: Array.isArray(items) ? items : [], lastUpdated: new Date().toISOString() });
+  } catch (err) {
+    console.error('[/api/mc/devices/:id/extra/:kind]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Bulk profile list — powers the "browse all profiles" view. This is the true
 // system-wide catalog (unlike /profiles/digests, which only returns profiles
 // whose assignment applies to a specific device group path).
