@@ -4,3 +4,4 @@ history.db
 data/
 backups/
 .playwright-mcp/
+logs/
