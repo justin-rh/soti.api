@@ -23,6 +23,7 @@ Notes: first push of the device tags, App Management and Zebra Updates work (see
 - watch-and-run.ps1: a failed `git pull` or `npm install` now leaves the current server running and logs the error, instead of restarting onto old code
 - watch-and-run.ps1: startup checks for node on PATH, missing node_modules and a missing .env; crashed node restarts within seconds instead of at the next poll, backing off up to 5 minutes (and logging node's last error lines) if it keeps crashing on startup; node is stopped on Ctrl+C
 - watch-and-run.ps1 `-Log` switch for unattended runs (Task Scheduler): script log plus node stdout/stderr under `logs/`
+- watch-and-run.ps1: an error during a poll (e.g. git not found under Task Scheduler) is now logged with its line number and the loop carries on, instead of silently stopping node and exiting with code 0; startup check for git on PATH
 - package.json: `allowScripts` approves better-sqlite3's install script, which npm 12 (Node 26) blocks by default
 
 Notes: machines that ran `npm install-scripts approve` locally have the same edit uncommitted; run `git checkout -- package.json` there before the next pull.
