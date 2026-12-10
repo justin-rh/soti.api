@@ -620,16 +620,50 @@ th.sort-asc .sort-icon, th.sort-desc .sort-icon {
 .cmp-section.is-open .cmp-head .tab-chevron { transform: rotate(180deg); }
 .cmp-count { font-size: 0.75rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--color-alert-bg); color: var(--color-alert); }
 .cmp-count--same { background: var(--color-surface); color: var(--color-text-muted); }
-.cmp-body { display: none; overflow-x: auto; }
+.cmp-body { display: none; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--color-border) transparent; }
 .cmp-section.is-open .cmp-body { display: block; }
 .cmp-table { font-size: 0.8125rem; }
 .cmp-table th, .cmp-table td { padding: 7px 14px; text-align: left; vertical-align: top; }
+/* One column per device: a floor on the widths, so with many devices the
+   table scrolls sideways instead of squeezing every value onto several lines. */
+.cmp-table th, .cmp-table td { min-width: 130px; }
+.cmp-table th:first-child, .cmp-table td:first-child { min-width: 190px; }
 .cmp-child td:first-child { padding-left: 34px; color: var(--color-text-muted); }
-/* Amber: the devices disagree. Red: the reference is the one out of step. */
-.cmp-row--diff td { background: rgba(245, 158, 11, .06); }
-.cmp-row--out td { background: rgba(239, 68, 68, .09); }
-.cmp-cell--diff { color: var(--color-alert); font-weight: 600; }
-.cmp-ref { margin-left: 6px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--color-text-muted); }
+/* The colour is on the cell: amber differs from the reference, green is the
+   same as it, and "Not present" has its own red marker. (td.… so these win
+   over .printer-table td's text colour.) */
+.cmp-table td.cmp-cell--diff { color: var(--color-alert); font-weight: 600; }
+.cmp-table td.cmp-cell--same { color: var(--color-online); }
+.cmp-missing {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: var(--color-offline-bg, rgba(239, 68, 68, .12));
+  color: var(--color-offline);
+  white-space: nowrap;
+}
+/* Inside a profile that is itself missing, the parts are quieter: no pill. */
+.cmp-child .cmp-missing { padding: 0; background: none; font-weight: 500; opacity: .8; }
+.cmp-ref {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--color-text-muted);
+  vertical-align: middle;
+}
+.cmp-subtitle { margin-bottom: 10px; font-size: 0.875rem; color: var(--color-text-muted); }
+.cmp-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 12px; font-size: 0.75rem; color: var(--color-text-muted); }
+.cmp-key { display: inline-flex; align-items: center; gap: 6px; }
+.cmp-key-diff { color: var(--color-alert); font-weight: 600; }
+.cmp-key-same { color: var(--color-online); font-weight: 600; }
 .cmp-empty { padding: 12px 14px; font-size: 0.8125rem; color: var(--color-text-muted); }
 
 .mcapp-detail {
@@ -1861,64 +1895,77 @@ html { scrollbar-gutter: stable; }
 .mc-tab .card-label { font-size: var(--fs-label); margin-bottom: 2px; }
 .mc-tab .card-value { font-size: 1.5rem; line-height: 1.2; }
 .mc-tab .zu-build-value { font-size: var(--fs-body); }
-.card--neutral, .card--android, .card--ios, .card--macos { border-left-color: var(--color-text-light); }
+.card--neutral { border-left-color: var(--color-text-light); }
+/* A card for one platform (App Management): takes the platform's colour from
+   the platform-chip--<key> class beside it. */
+.card--platform { border-left-color: var(--chip); --card-ring: var(--chip); }
+.card--api      { --card-ring: #818cf8; }
+/* Platform badges in the tables use the same colours. */
+.badge--platform { background: color-mix(in srgb, var(--chip) 14%, transparent); color: var(--chip); }
 
-/* ── Platform switch (Devices tab): one colour per platform ─
+/* ── Platform colours: one per platform, the same everywhere ─
    Hues are kept apart from the status colours (green online, red offline,
    amber alert, purple non-compliant) so a platform never reads as a status. */
-.mc-tab {
+:root {
   --platform-android: #2dd4bf;
   --platform-ios:     #f472b6;
   --platform-macos:   #a78bfa;
   --platform-windows: #38bdf8;
   --platform-other:   #94a3b8;
 }
-.platform-bar {
-  background: var(--color-surface);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-sm);
-  padding: 8px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.platform-bar.hidden { display: none; }
-.platform-switch { display: flex; flex-wrap: wrap; gap: 6px; }
-.platform-chip {
-  --chip: var(--color-text-muted);
-  height: var(--ctl-h);
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--color-text);
-  font: inherit;
-  font-size: var(--fs-body);
-  font-weight: 500;
-  cursor: pointer;
-}
-.platform-chip:hover { border-color: var(--chip); }
-.platform-chip:focus-visible { outline: 2px solid var(--chip); outline-offset: 2px; }
-.platform-chip.is-active {
-  border-color: var(--chip);
-  background: color-mix(in srgb, var(--chip) 16%, transparent);
-}
-.platform-chip--all     { --chip: var(--color-primary); }
 .platform-chip--android { --chip: var(--platform-android); }
 .platform-chip--ios     { --chip: var(--platform-ios); }
 .platform-chip--macos   { --chip: var(--platform-macos); }
 .platform-chip--windows { --chip: var(--platform-windows); }
 .platform-chip--other   { --chip: var(--platform-other); }
 .platform-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--chip); flex: none; }
-.platform-chip--all .platform-dot { display: none; }
-.platform-count { font-family: var(--font-mono); font-weight: 600; color: var(--chip); }
-.platform-meter { display: flex; gap: 2px; height: 6px; border-radius: 3px; overflow: hidden; }
-.platform-seg { flex: 1 0 8px; background: var(--chip); transition: opacity .15s; }
-.platform-seg.is-dim { opacity: .25; }
+.filter-chip .platform-dot { margin-right: 6px; }
 #mc-filter-platform { display: none; }
+
+/* Cards that filter the table when clicked (Devices tab). A card whose filter
+   is on gets a ring and tint in its own colour. */
+.card--clickable { cursor: pointer; }
+.mc-tab .card--clickable:hover { background: color-mix(in srgb, var(--color-text) 4%, var(--color-surface)); }
+.card--clickable:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.mc-tab .card--clickable.is-active { box-shadow: inset 0 0 0 1px var(--card-ring); background: color-mix(in srgb, var(--card-ring) 8%, var(--color-surface)); }
+.card--online       { --card-ring: var(--color-online); }
+.card--offline      { --card-ring: var(--color-offline); }
+.card--noncompliant { --card-ring: #9333ea; }
+
+/* Bars beside the summary cards' numbers (Devices tab): Total is split by
+   platform; the other cards show their share of the Total card's devices. */
+.card-meter--split { display: flex; gap: 2px; background: none; }
+.card-meter-seg { flex: 1 0 6px; background: var(--chip); }
+.card--noncompliant .card-meter-fill { background: #9333ea; }
+.card-value-row { display: flex; align-items: center; gap: 14px; }
+.card-meter { flex: 1; height: 6px; border-radius: 3px; overflow: hidden; background: var(--color-border); }
+.card-meter:empty { display: none; }
+.card-meter-fill { display: block; height: 100%; border-radius: 3px; }
+.card--online  .card-meter-fill { background: var(--color-online); }
+.card--offline .card-meter-fill { background: var(--color-offline); }
+
+/* Per-platform split under a summary card's number (Devices tab). */
+.card-split { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 4px; }
+.card-split:empty { display: none; }
+.card-split-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--fs-label);
+  color: var(--color-text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.card-split-item:hover { color: var(--color-text); text-decoration: underline; }
+.card-split-item.is-active { color: var(--color-text); font-weight: 600; box-shadow: 0 1px 0 var(--chip); }
+.card-split-item.is-dim { opacity: .45; }
+.card-split-item.is-dim:hover { opacity: 1; }
+.card-split-item:focus-visible { outline: 2px solid var(--chip); outline-offset: 2px; border-radius: 3px; }
+.card-split-count { font-family: var(--font-mono); font-weight: 600; color: var(--color-text); }
 
 /* ── Filters panel (Devices tab) ────────────────────────────
    One button opens every filter as tick boxes, a column per filter. */
@@ -1972,6 +2019,16 @@ html { scrollbar-gutter: stable; }
 }
 .filters-option.hidden { display: none; }
 .filters-option-label { flex: 1; white-space: nowrap; }
+/* Group tree: the site rows (Phoenix, Wisconsin…) stand out from what is inside them. */
+.filters-option--top .filters-option-label { font-weight: 600; }
+/* The arrow that opens or closes a level; leaf rows keep the same gap so names line up. */
+.filters-twisty {
+  flex: none; width: 16px; height: 16px; padding: 0; border: 0; background: none;
+  font-size: 1rem; line-height: 16px; text-align: center;
+  color: var(--color-text); cursor: pointer;
+}
+.filters-twisty:hover { color: var(--color-text); }
+.filters-twisty--none { cursor: default; }
 .filters-option-count { font-family: var(--font-mono); font-size: var(--fs-label); color: var(--color-text-muted); margin-left: 12px; }
 .filters-count {
   min-width: 18px;
@@ -2046,6 +2103,8 @@ tr:hover .row-menu-btn,
 
 .active-filters { display: flex; flex-wrap: wrap; gap: 6px; }
 .active-filters.hidden { display: none; }
+/* By Policy and Profiles: the toolbar and table sit flush, so the chips need their own room. */
+#apppolicies-active-filters, #profiles-active-filters { margin: 8px 0; }
 .filter-chip {
   display: inline-flex;
   align-items: center;
@@ -2173,3 +2232,30 @@ tr:hover .row-menu-btn,
 /* ── Zebra Updates ──────────────────────────────────────── */
 .mc-tab .zu-section { margin-top: 8px; }
 #zu-dev-more { text-align: center; }
+
+/* ── Device detail: Applications, Compliance, File Sync Policies ──
+   Sections that stay closed until clicked; long lists scroll inside. */
+.dd-extra { border-top: 1px solid var(--color-border); }
+.dd-extra-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border: none;
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.dd-extra-head:hover { color: var(--color-primary); }
+.dd-extra-twisty { width: 12px; flex: none; }
+.dd-extra-body { padding: 0 0 12px; max-height: 420px; overflow: auto; }
+.dd-extra-tools { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+.dd-extra-tools .dd-extra-search { max-width: 320px; }
+.dd-extra-table tr.hidden { display: none; }
+.dd-extra-sev-label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.dd-extra-more { margin-top: 8px; }
+.dd-script-view-row pre { margin: 0; max-height: 260px; overflow: auto; }

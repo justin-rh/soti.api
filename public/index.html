@@ -242,28 +242,38 @@
       <section class="summary-grid" aria-label="MobiControl summary">
         <div class="card card--total">
           <div class="card-label">Total Devices</div>
-          <div id="stat-mc-total" class="card-value">—</div>
+          <!-- The bar is the card's devices split by platform, in the platform colours. -->
+          <div class="card-value-row">
+            <div id="stat-mc-total" class="card-value">—</div>
+            <div id="stat-mc-total-meter" class="card-meter card-meter--split" role="img"></div>
+          </div>
+          <div id="stat-mc-total-split" class="card-split"></div>
         </div>
         <div class="card card--online">
           <div class="card-label">Online</div>
-          <div id="stat-mc-online" class="card-value">—</div>
+          <!-- The bar is this card's share of the devices the Total card counts. -->
+          <div class="card-value-row">
+            <div id="stat-mc-online" class="card-value">—</div>
+            <div id="stat-mc-online-meter" class="card-meter" role="img"></div>
+          </div>
+          <div id="stat-mc-online-split" class="card-split"></div>
         </div>
         <div class="card card--offline">
           <div class="card-label">Offline</div>
-          <div id="stat-mc-offline" class="card-value">—</div>
+          <div class="card-value-row">
+            <div id="stat-mc-offline" class="card-value">—</div>
+            <div id="stat-mc-offline-meter" class="card-meter" role="img"></div>
+          </div>
+          <div id="stat-mc-offline-split" class="card-split"></div>
         </div>
         <div class="card card--noncompliant">
           <div class="card-label">Non-Compliant</div>
-          <div id="stat-mc-noncompliant" class="card-value">—</div>
+          <div class="card-value-row">
+            <div id="stat-mc-noncompliant" class="card-value">—</div>
+            <div id="stat-mc-noncompliant-meter" class="card-meter" role="img"></div>
+          </div>
+          <div id="stat-mc-noncompliant-split" class="card-split"></div>
         </div>
-      </section>
-
-      <!-- Platform switch: one colour per platform, with device counts. The
-           #mc-filter-platform select below stays in the page (hidden) as the
-           value the switch sets, so saved views and Clear keep working. -->
-      <section id="mc-platform-bar" class="platform-bar hidden" aria-label="Devices by platform">
-        <div id="mc-platform-switch" class="platform-switch" role="group" aria-label="Filter by platform"></div>
-        <div id="mc-platform-meter" class="platform-meter" aria-hidden="true"></div>
       </section>
 
       <section class="filter-bar" aria-label="MobiControl filters">
@@ -275,10 +285,13 @@
           <input type="search" id="mc-filter-search" class="filter-input"
                  placeholder="Search name, model, serial, user…" aria-label="Search devices" />
         </div>
+        <!-- The platform is picked in the Filters panel (or on a summary card).
+             This select stays in the page (hidden) as the value they set, so
+             saved views and Clear keep working. -->
         <select id="mc-filter-platform" class="filter-select" aria-label="Filter by platform">
           <option value="">All Platforms</option>
         </select>
-        <!-- One Filters panel (Status, Compliance, Group, Tag) in place of four
+        <!-- One Filters panel (Platform, Status, Compliance, Group, Tag) in place of five
              dropdowns. The values are tick boxes built from the live data. -->
         <div class="tab-group">
           <button type="button" id="mc-filters-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
@@ -416,23 +429,25 @@
       </div>
 
       <section class="summary-grid" aria-label="Enterprise apps summary">
-        <div class="card card--total">
+        <!-- The cards are buttons: a platform or With Config Schema shows those
+             apps; Total shows every app again. -->
+        <div class="card card--total card--clickable" data-card="total" role="button" tabindex="0" title="Show all apps (clears every filter)">
           <div class="card-label">Total Apps</div>
           <div id="stat-mcapps-total" class="card-value">—</div>
         </div>
-        <div class="card card--api">
+        <div class="card card--api card--clickable" data-card="config" role="button" tabindex="0" aria-pressed="false">
           <div class="card-label">With Config Schema</div>
           <div id="stat-mcapps-configurable" class="card-value">—</div>
         </div>
-        <div class="card card--android">
+        <div class="card card--platform platform-chip--android card--clickable" data-card="android" role="button" tabindex="0" aria-pressed="false">
           <div class="card-label">Android Apps</div>
           <div id="stat-mcapps-android" class="card-value">—</div>
         </div>
-        <div class="card card--ios">
+        <div class="card card--platform platform-chip--ios card--clickable" data-card="ios" role="button" tabindex="0" aria-pressed="false">
           <div class="card-label">iOS Apps</div>
           <div id="stat-mcapps-ios" class="card-value">—</div>
         </div>
-        <div class="card card--macos">
+        <div class="card card--platform platform-chip--macos card--clickable" data-card="macos" role="button" tabindex="0" aria-pressed="false">
           <div class="card-label">macOS Apps</div>
           <div id="stat-mcapps-macos" class="card-value">—</div>
         </div>
@@ -447,12 +462,14 @@
           <input type="search" id="mcapps-search" class="filter-input"
                  placeholder="Search name, package ID, author…" aria-label="Search apps" />
         </div>
-        <select id="mcapps-source-filter" class="filter-select" aria-label="Filter by app source">
-          <option value="">All Sources</option>
-          <option value="Enterprise">Enterprise</option>
-          <option value="GooglePlayStore">Google Play</option>
-          <option value="AppleAppStore">App Store</option>
-        </select>
+        <!-- Filters panel, as on the Devices tab: tick boxes built by app.js. -->
+        <div class="tab-group">
+          <button type="button" id="mcapps-filters-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
+            Filters <span id="mcapps-filters-count" class="filters-count hidden"></span>
+            <span class="tab-chevron">▾</span>
+          </button>
+          <div id="mcapps-filters-dropdown" class="tab-dropdown filters-panel hidden" role="group" aria-label="App filters"></div>
+        </div>
         <div class="toolbar-actions">
           <div class="tab-group" id="mcapps-columns-group">
             <button type="button" id="mcapps-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
@@ -475,6 +492,9 @@
           <button type="button" id="mcapps-csv-btn" class="btn btn--sm" title="Export to CSV">Export CSV</button>
         </div>
       </section>
+
+      <!-- The filters that are on, each removable on its own. -->
+      <section id="mcapps-active-filters" class="active-filters hidden" aria-label="Active filters"></section>
 
       <section class="table-wrap sticky-head" aria-label="Enterprise apps list">
         <table class="printer-table" id="mcapps-table">
@@ -512,19 +532,19 @@
       </div>
 
       <section id="profiles-summary-grid" class="summary-grid" aria-label="Profiles summary">
-        <div class="card card--total">
+        <div class="card card--total card--clickable" data-card="total" role="button" tabindex="0" title="Show all profiles (clears every filter)">
           <div class="card-label">Total Profiles</div>
           <div id="stat-profiles-total" class="card-value">—</div>
         </div>
-        <div class="card card--online">
+        <div class="card card--online card--clickable" data-card="assigned" role="button" tabindex="0" aria-pressed="false">
           <div class="card-label">Assigned</div>
           <div id="stat-profiles-assigned" class="card-value">—</div>
         </div>
-        <div class="card card--offline">
+        <div class="card card--offline card--clickable" data-card="disabled" role="button" tabindex="0" aria-pressed="false">
           <div class="card-label">Disabled / Draft</div>
           <div id="stat-profiles-disabled" class="card-value">—</div>
         </div>
-        <div class="card card--noncompliant">
+        <div class="card card--noncompliant card--clickable" data-card="attention" role="button" tabindex="0" aria-pressed="false">
           <div class="card-label">Needs Attention</div>
           <div id="stat-profiles-attention" class="card-value">—</div>
         </div>
@@ -541,9 +561,14 @@
             <input type="search" id="profiles-list-search" class="filter-input"
                    placeholder="Search profile name…" aria-label="Search profiles" />
           </div>
-          <select id="profiles-list-family-filter" class="filter-select" aria-label="Filter by device family">
-            <option value="">All Families</option>
-          </select>
+          <!-- Filters panel, as on the Devices tab: tick boxes built by app.js. -->
+          <div class="tab-group">
+            <button type="button" id="profiles-filters-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
+              Filters <span id="profiles-filters-count" class="filters-count hidden"></span>
+              <span class="tab-chevron">▾</span>
+            </button>
+            <div id="profiles-filters-dropdown" class="tab-dropdown filters-panel hidden" role="group" aria-label="Profile filters"></div>
+          </div>
           <div class="toolbar-actions">
             <div class="tab-group">
               <button type="button" id="profiles-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
@@ -562,8 +587,12 @@
               </div>
             </div>
             <button type="button" id="profiles-csv-btn" class="btn btn--sm" title="Export to CSV">Export CSV</button>
+            <button type="button" id="profiles-configs-btn" class="btn btn--sm" title="Save every profile in the list, with all of its configurations, as one JSON file">Export Configs</button>
+            <button type="button" id="profiles-zip-btn" class="btn btn--sm" title="Save every profile in the list as its own JSON file, together in one ZIP">Export Each (ZIP)</button>
           </div>
         </div>
+        <!-- The filters that are on, each removable on its own. -->
+        <div id="profiles-active-filters" class="active-filters hidden" aria-label="Active filters"></div>
         <div class="table-wrap sticky-head">
           <table class="printer-table" id="profiles-list-table">
             <thead>
@@ -733,15 +762,15 @@
       </div>
 
       <section id="apppolicies-summary-grid" class="summary-grid" aria-label="App policies summary">
-        <div class="card card--total">
+        <div class="card card--total card--clickable" data-card="total" role="button" tabindex="0" title="Show all policies (clears every filter)">
           <div class="card-label">Total Policies</div>
           <div id="stat-apppolicies-total" class="card-value">—</div>
         </div>
-        <div class="card card--online">
+        <div class="card card--online card--clickable" data-card="assigned" role="button" tabindex="0" aria-pressed="false">
           <div class="card-label">Assigned</div>
           <div id="stat-apppolicies-assigned" class="card-value">—</div>
         </div>
-        <div class="card card--offline">
+        <div class="card card--offline card--clickable" data-card="disabled" role="button" tabindex="0" aria-pressed="false">
           <div class="card-label">Disabled / Draft</div>
           <div id="stat-apppolicies-disabled" class="card-value">—</div>
         </div>
@@ -758,9 +787,14 @@
             <input type="search" id="apppolicies-list-search" class="filter-input"
                    placeholder="Search policy name…" aria-label="Search app policies" />
           </div>
-          <select id="apppolicies-list-family-filter" class="filter-select" aria-label="Filter by family">
-            <option value="">All Families</option>
-          </select>
+          <!-- Filters panel, as on the Devices tab: tick boxes built by app.js. -->
+          <div class="tab-group">
+            <button type="button" id="apppolicies-filters-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
+              Filters <span id="apppolicies-filters-count" class="filters-count hidden"></span>
+              <span class="tab-chevron">▾</span>
+            </button>
+            <div id="apppolicies-filters-dropdown" class="tab-dropdown filters-panel hidden" role="group" aria-label="App policy filters"></div>
+          </div>
           <div class="toolbar-actions">
             <div class="tab-group">
               <button type="button" id="apppolicies-columns-btn" class="btn btn--sm" aria-haspopup="true" aria-expanded="false">
@@ -781,6 +815,8 @@
             <button type="button" id="apppolicies-csv-btn" class="btn btn--sm" title="Export to CSV">Export CSV</button>
           </div>
         </div>
+        <!-- The filters that are on, each removable on its own. -->
+        <div id="apppolicies-active-filters" class="active-filters hidden" aria-label="Active filters"></div>
         <div class="table-wrap sticky-head">
           <table class="printer-table" id="apppolicies-list-table">
             <thead>

@@ -6,6 +6,16 @@ Format: one `## YYYY-MM-DD` section per push (not per commit), with a subsection
 Only add/edit bullets under your own name to avoid merge conflicts. Newest date at top.
 Add an optional `Notes:` line under your bullets to flag things to circle back on (e.g. affects another issue, needs verification, blocked on something).
 
+## 2026-12-10
+### Edgar Lopez
+- By App, By Policy and Profiles: Filters panel (platform, status, and health on Profiles) in place of the source / family dropdowns, with removable active-filter chips
+- Summary tiles are clickable and filter the table; platform tiles and badges are colour-coded
+- Devices filters, export file naming and profile config exports
+- Device detail: view-only Applications (all installed apps, flagged when older or newer than the catalog), Compliance, File Sync Policies, Scripts and Logs sections
+- Server: read-only `/api/mc/devices/:id/` routes for installed apps, compliance, file sync, logs and script history
+
+Notes: filter panels, tiles and device sections not yet checked in a browser; Scripts table not yet seen with real script history.
+
 ## 2026-12-09
 ### Edgar Lopez
 - Renamed the dashboard to RFID Device Hub: new header logo and favicon
