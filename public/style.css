@@ -2256,3 +2256,6 @@ tr:hover .row-menu-btn,
 .dd-extra-tools { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
 .dd-extra-tools .dd-extra-search { max-width: 320px; }
 .dd-extra-table tr.hidden { display: none; }
+.dd-extra-sev-label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.dd-extra-more { margin-top: 8px; }
+.dd-script-view-row pre { margin: 0; max-height: 260px; overflow: auto; }

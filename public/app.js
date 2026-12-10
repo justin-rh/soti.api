@@ -2663,7 +2663,7 @@
     return gb >= 1 ? `${gb.toFixed(1)} GB` : `${(num / (1024 ** 2)).toFixed(0)} MB`;
   }
 
-  // ─── Device detail: Applications, Compliance, File Sync Policies ─────────────
+  // ─── Device detail: Applications, Compliance, File Sync Policies, Scripts, Logs ─
   // Lists read from MobiControl for one device. Each section is closed until
   // clicked and loads only then. The device detail is rebuilt whenever its
   // other data arrives, so what is open and loaded is kept here, not in the page.
@@ -2671,13 +2671,105 @@
     { kind: 'installedApplications', label: 'Applications' },
     { kind: 'compliancePolicies',    label: 'Compliance' },
     { kind: 'fileSyncPolicies',      label: 'File Sync Policies' },
+    { kind: 'scripts',               label: 'Scripts' },
+    { kind: 'logs',                  label: 'Logs' },
   ];
-  const ddExtraCache = {}; // "<deviceId>:<kind>" -> { open, status, items, error, search }
+  const DD_LOG_SEVERITIES = ['Error', 'Warning', 'Information'];
+  const DD_LOG_DAYS = 7;
+  const DD_LOG_PAGE = 100;
+  // "<deviceId>:<kind>" -> what is open and loaded. Logs also keep the ticked
+  // severities, the per-severity counts and whether more rows can be loaded;
+  // Scripts keep the run counts and the script or output being viewed.
+  const ddExtraCache = {};
 
   function ddExtraEntry(deviceId, kind) {
     const key = `${deviceId}:${kind}`;
-    if (!ddExtraCache[key]) ddExtraCache[key] = { open: false, status: 'idle', items: [], error: '', search: '' };
+    if (!ddExtraCache[key]) {
+      ddExtraCache[key] = {
+        open: false, status: 'idle', items: [], error: '', search: '',
+        severities: new Set(['Error', 'Warning']), summary: [], hasMore: false, loadingMore: false,
+        counts: null, view: null,
+      };
+    }
     return ddExtraCache[key];
+  }
+
+  // Where a section's rows come from.
+  function ddExtraUrl(deviceId, kind, en, skip) {
+    const base = `/api/mc/devices/${encodeURIComponent(deviceId)}`;
+    if (kind === 'logs') {
+      return `${base}/logs?days=${DD_LOG_DAYS}&severities=${[...en.severities].join(',')}&skip=${skip || 0}&take=${DD_LOG_PAGE}`;
+    }
+    if (kind === 'scripts') return `${base}/scripts`;
+    return `${base}/extra/${kind}`;
+  }
+
+  function ddSeverityBadge(sev) {
+    const cls = sev === 'Error' ? 'badge--compliance-fail' : sev === 'Warning' ? 'badge--warn' : 'badge--neutral';
+    return `<span class="badge ${cls}">${esc(sev || '—')}</span>`;
+  }
+
+  // Logs: the last week, newest first. Error and Warning are ticked to start
+  // with; a scan gun writes hundreds of Information rows a day.
+  function ddLogsTable(en) {
+    const na = '<span class="cell-na">—</span>';
+    const count = (sev) => en.summary.filter((s) => s.severity === sev).reduce((n, s) => n + (s.count || 0), 0);
+    const tools = `
+      <div class="dd-extra-tools">
+        ${DD_LOG_SEVERITIES.map((sev) => `
+        <label class="dd-extra-sev-label">
+          <input type="checkbox" class="dd-extra-sev" value="${sev}"${en.severities.has(sev) ? ' checked' : ''}>
+          ${sev} <span class="cell-na">(${count(sev)})</span>
+        </label>`).join('')}
+        <span class="cell-na">Last ${DD_LOG_DAYS} days, newest first</span>
+      </div>`;
+    if (!en.severities.size) return `${tools}<span class="cell-na">Tick at least one severity to see log rows.</span>`;
+    if (!en.items.length) return `${tools}<span class="cell-na">No log rows for the ticked severities in the last ${DD_LOG_DAYS} days.</span>`;
+    return `${tools}
+      <table class="printer-table dd-extra-table">
+        <thead><tr><th>When</th><th>Severity</th><th>Message</th><th>Source</th><th>User</th></tr></thead>
+        <tbody>${en.items.map((l) => `
+        <tr>
+          <td class="cell-lastseen">${l.Timestamp ? whenHtml(l.Timestamp) : na}</td>
+          <td>${ddSeverityBadge(l.EventSeverity)}</td>
+          <td>${esc(l.Message) || na}</td>
+          <td>${esc(l.SourceName || l.LogSource) || na}</td>
+          <td>${esc(l.UserName) || na}</td>
+        </tr>`).join('')}</tbody>
+      </table>
+      ${en.hasMore ? `<button type="button" class="btn btn--sm dd-extra-more"${en.loadingMore ? ' disabled' : ''}>${en.loadingMore ? 'Loading…' : `Load ${DD_LOG_PAGE} more`}</button>` : ''}`;
+  }
+
+  // Scripts: what has run on the device. View-only — the script that was sent
+  // and what it printed can be opened under a row.
+  function ddScriptsTable(en) {
+    const na = '<span class="cell-na">—</span>';
+    const counts = en.counts ? `<div class="dd-extra-tools"><span class="cell-na">${en.counts.succeeded} succeeded, ${en.counts.failed} failed</span></div>` : '';
+    if (!en.items.length) return `${counts}<span class="cell-na">No scripts have run on this device.</span>`;
+    return `${counts}
+      <table class="printer-table dd-extra-table">
+        <thead><tr><th>Run</th><th>Status</th><th>Origin</th><th>Took</th><th>Info</th><th></th></tr></thead>
+        <tbody>${en.items.map((s) => {
+          const id   = s.DeviceScriptExecutionReferenceId || '';
+          const view = en.view && en.view.id === id ? en.view : null;
+          const btn  = (what, label) => `<button type="button" class="btn btn--sm dd-script-view${view && view.what === what ? ' btn--filters-on' : ''}" data-exec="${esc(id)}" data-what="${what}">${label}</button>`;
+          const shown = !view ? '' : `
+        <tr class="dd-script-view-row"><td colspan="6">${
+          view.status === 'loading' ? '<span class="cell-na">Loading&hellip;</span>'
+          : view.status === 'error' ? `<span class="cell-na">Could not load: ${esc(view.error)}</span>`
+          : view.content ? `<pre class="mcapp-schema">${esc(view.content)}</pre>`
+          : `<span class="cell-na">${view.what === 'output' ? 'This run has no saved output.' : 'No script content.'}</span>`}</td></tr>`;
+          return `
+        <tr>
+          <td class="cell-lastseen">${s.CreatedDate ? whenHtml(s.CreatedDate) : na}</td>
+          <td><span class="badge ${s.ExecutionStatus === 'Success' ? 'badge--online' : 'badge--compliance-fail'}">${esc(s.ExecutionStatus || '—')}</span></td>
+          <td>${esc(s.ScriptOrigin) || na}</td>
+          <td>${esc(s.ExecutionTime) || na}</td>
+          <td>${esc(s.ExtraInfo) || na}</td>
+          <td class="cell-nowrap">${id ? `${btn('content', 'Script')} ${btn('output', 'Output')}` : ''}</td>
+        </tr>${shown}`;
+        }).join('')}</tbody>
+      </table>`;
   }
 
   // Compares dotted versions ("1.3.1.2" against "1.3.6"). Null when either has
@@ -2707,6 +2799,8 @@
 
   function ddExtraTable(kind, en) {
     const na = '<span class="cell-na">—</span>';
+    if (kind === 'logs') return ddLogsTable(en);
+    if (kind === 'scripts') return ddScriptsTable(en);
     if (!en.items.length) return '<span class="cell-na">Nothing reported for this device.</span>';
 
     if (kind === 'installedApplications') {
@@ -2801,17 +2895,29 @@
 
   async function loadDdExtra(deviceId, kind) {
     const en = ddExtraEntry(deviceId, kind);
+    // MobiControl needs at least one severity; with none ticked there is nothing to ask for.
+    if (kind === 'logs' && !en.severities.size) {
+      en.items = [];
+      en.hasMore = false;
+      en.status = 'loaded';
+      refreshDdExtra(deviceId, kind);
+      return;
+    }
     en.status = 'loading';
     refreshDdExtra(deviceId, kind);
     try {
       // Applications are compared with the By App catalog, so make sure it is loaded.
       const catalog = kind === 'installedApplications' ? loadMcAppsIfNeeded().catch(() => {}) : null;
-      const res  = await fetch(`/api/mc/devices/${encodeURIComponent(deviceId)}/extra/${kind}`);
+      const res  = await fetch(ddExtraUrl(deviceId, kind, en));
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       await catalog;
-      en.items  = data.items || [];
-      en.status = 'loaded';
+      en.items   = data.items || [];
+      en.summary = data.summary || [];
+      en.hasMore = !!data.hasMore;
+      en.counts  = data.counts || null;
+      en.view    = null;
+      en.status  = 'loaded';
     } catch (e) {
       en.status = 'error';
       en.error  = e.message;
@@ -2819,8 +2925,56 @@
     refreshDdExtra(deviceId, kind);
   }
 
+  // The next page of log rows, added under the ones already showing.
+  async function loadMoreDdLogs(deviceId) {
+    const en = ddExtraEntry(deviceId, 'logs');
+    if (en.loadingMore) return;
+    en.loadingMore = true;
+    refreshDdExtra(deviceId, 'logs');
+    try {
+      const res  = await fetch(ddExtraUrl(deviceId, 'logs', en, en.items.length));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      en.items   = en.items.concat(data.items || []);
+      en.hasMore = !!data.hasMore;
+    } catch (e) {
+      en.status = 'error';
+      en.error  = e.message;
+    }
+    en.loadingMore = false;
+    refreshDdExtra(deviceId, 'logs');
+  }
+
+  // Show (or hide again) the script sent in one run, or what it printed.
+  async function toggleDdScriptView(deviceId, execId, what) {
+    const en = ddExtraEntry(deviceId, 'scripts');
+    if (en.view && en.view.id === execId && en.view.what === what) {
+      en.view = null;
+      refreshDdExtra(deviceId, 'scripts');
+      return;
+    }
+    const view = { id: execId, what, status: 'loading', content: '', error: '' };
+    en.view = view;
+    refreshDdExtra(deviceId, 'scripts');
+    try {
+      const res  = await fetch(`/api/mc/devices/${encodeURIComponent(deviceId)}/scripts/${encodeURIComponent(execId)}/${what}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      view.content = data.content || '';
+      view.status  = 'loaded';
+    } catch (e) {
+      view.status = 'error';
+      view.error  = e.message;
+    }
+    if (en.view === view) refreshDdExtra(deviceId, 'scripts');
+  }
+
   function initDdExtra() {
     document.addEventListener('click', (ev) => {
+      const more = ev.target.closest('.dd-extra-more');
+      if (more) { loadMoreDdLogs(more.closest('.dd-extra').dataset.device); return; }
+      const viewBtn = ev.target.closest('.dd-script-view');
+      if (viewBtn) { toggleDdScriptView(viewBtn.closest('.dd-extra').dataset.device, viewBtn.dataset.exec, viewBtn.dataset.what); return; }
       const head = ev.target.closest('.dd-extra-head');
       if (!head) return;
       const { device, kind } = head.closest('.dd-extra').dataset;
@@ -2828,6 +2982,15 @@
       en.open = !en.open;
       if (en.open && en.status !== 'loaded' && en.status !== 'loading') loadDdExtra(device, kind);
       else refreshDdExtra(device, kind);
+    });
+    // Ticking a severity reloads the log rows for the ticked ones.
+    document.addEventListener('change', (ev) => {
+      if (!ev.target.classList.contains('dd-extra-sev')) return;
+      const { device } = ev.target.closest('.dd-extra').dataset;
+      const en = ddExtraEntry(device, 'logs');
+      if (ev.target.checked) en.severities.add(ev.target.value);
+      else en.severities.delete(ev.target.value);
+      loadDdExtra(device, 'logs');
     });
     // Narrow the applications list as you type, without redrawing it.
     document.addEventListener('input', (ev) => {

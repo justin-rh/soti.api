@@ -1243,6 +1243,111 @@ app.get('/api/mc/devices/:id/extra/:kind', async (req, res) => {
   }
 });
 
+// A device's event log for the last N days, newest first, with the count of
+// rows per severity. MobiControl refuses the call without at least one severity
+// and one log source, so the sources come from the summary. Read-only.
+const MC_LOG_SEVERITIES = ['Information', 'Warning', 'Error'];
+app.get('/api/mc/devices/:id/logs', async (req, res) => {
+  if (!MC_BASE_URL || !MC_CLIENT_ID || !MC_CLIENT_SECRET || !MC_USERNAME || !MC_PASSWORD) {
+    return res.status(503).json({ error: 'MobiControl credentials not fully configured in .env (need MC_CLIENT_ID, MC_CLIENT_SECRET, MC_USERNAME, MC_PASSWORD)' });
+  }
+  const days = Math.min(Math.max(parseInt(req.query.days, 10) || 7, 1), 90);
+  const take = Math.min(Math.max(parseInt(req.query.take, 10) || 100, 1), 500);
+  const skip = Math.max(parseInt(req.query.skip, 10) || 0, 0);
+  const severities = String(req.query.severities || '').split(',').filter((s) => MC_LOG_SEVERITIES.includes(s));
+  if (!severities.length) return res.status(400).json({ error: 'Pick at least one severity (Information, Warning, Error).' });
+  try {
+    const token   = await getMcToken();
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' };
+    const id      = encodeURIComponent(req.params.id);
+    const range   = new URLSearchParams({
+      startDate: new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString(),
+      endDate:   new Date().toISOString(),
+    });
+
+    const sumRes = await fetch(`${MC_BASE_URL}/MobiControl/api/logs/summary/device/${id}?${range}`, { headers });
+    if (!sumRes.ok) {
+      const text = await sumRes.text();
+      return res.status(sumRes.status).json({ error: `MC device log summary fetch failed (${sumRes.status}): ${text}` });
+    }
+    const summaryRaw = await sumRes.json();
+    const summary = (Array.isArray(summaryRaw) ? summaryRaw : [])
+      .map((s) => ({ severity: s.EventSeverity, source: s.LogSource, count: s.Count }));
+    const sources = [...new Set(summary.map((s) => s.source).filter(Boolean))];
+    // Nothing logged in the range: no sources to ask for, so no rows either.
+    if (!sources.length) return res.json({ items: [], summary, days, hasMore: false, lastUpdated: new Date().toISOString() });
+
+    const params = new URLSearchParams(range);
+    severities.forEach((s) => params.append('logSeverities', s));
+    sources.forEach((s) => params.append('logSources', s));
+    params.set('order', '-Timestamp');
+    params.set('skip', skip);
+    params.set('take', take);
+    const logRes = await fetch(`${MC_BASE_URL}/MobiControl/api/logs/device/${id}?${params}`, { headers });
+    const text = await logRes.text();
+    if (!logRes.ok) return res.status(logRes.status).json({ error: `MC device logs fetch failed (${logRes.status}): ${text}` });
+    const items = text ? JSON.parse(text) : [];
+    res.json({ items, summary, days, hasMore: items.length === take, lastUpdated: new Date().toISOString() });
+  } catch (err) {
+    console.error('[/api/mc/devices/:id/logs]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Scripts that have run on a device (newest first) with the success and
+// failure counts. View-only: nothing here sends a script.
+app.get('/api/mc/devices/:id/scripts', async (req, res) => {
+  if (!MC_BASE_URL || !MC_CLIENT_ID || !MC_CLIENT_SECRET || !MC_USERNAME || !MC_PASSWORD) {
+    return res.status(503).json({ error: 'MobiControl credentials not fully configured in .env (need MC_CLIENT_ID, MC_CLIENT_SECRET, MC_USERNAME, MC_PASSWORD)' });
+  }
+  try {
+    const token   = await getMcToken();
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' };
+    const base    = `${MC_BASE_URL}/MobiControl/api/devices/${encodeURIComponent(req.params.id)}/scriptStatus`;
+    const [listRes, countRes] = await Promise.all([
+      fetch(`${base}?orderBy=CreatedDate&orderByDesc=true&take=100`, { headers }),
+      fetch(`${base}/executionStatus`, { headers }),
+    ]);
+    if (!listRes.ok) {
+      const text = await listRes.text();
+      return res.status(listRes.status).json({ error: `MC script history fetch failed (${listRes.status}): ${text}` });
+    }
+    const items  = await listRes.json();
+    const counts = countRes.ok ? await countRes.json() : null;
+    res.json({
+      items: Array.isArray(items) ? items : [],
+      counts: counts ? { failed: counts.FailureCount || 0, succeeded: counts.SuccessCount || 0 } : null,
+      lastUpdated: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error('[/api/mc/devices/:id/scripts]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// The script that was sent in one run ("content"), or what it printed ("output").
+app.get('/api/mc/devices/:id/scripts/:execId/:what', async (req, res) => {
+  if (!MC_BASE_URL || !MC_CLIENT_ID || !MC_CLIENT_SECRET || !MC_USERNAME || !MC_PASSWORD) {
+    return res.status(503).json({ error: 'MobiControl credentials not fully configured in .env (need MC_CLIENT_ID, MC_CLIENT_SECRET, MC_USERNAME, MC_PASSWORD)' });
+  }
+  const part = { content: 'scriptContent', output: 'scriptOutput' }[req.params.what];
+  if (!part) return res.status(404).json({ error: `Unknown script part: ${req.params.what}` });
+  try {
+    const token = await getMcToken();
+    const mcRes = await fetch(
+      `${MC_BASE_URL}/MobiControl/api/devices/${encodeURIComponent(req.params.id)}/scriptStatus/${encodeURIComponent(req.params.execId)}/${part}`,
+      { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Accept-Language': 'en-US' } });
+    const text = await mcRes.text();
+    if (!mcRes.ok) return res.status(mcRes.status).json({ error: `MC ${part} fetch failed (${mcRes.status}): ${text}` });
+    let content = '';
+    try { content = (JSON.parse(text) || {}).Content || ''; } catch (_) { content = text; }
+    res.json({ content });
+  } catch (err) {
+    console.error('[/api/mc/devices/:id/scripts/:execId/:what]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Bulk profile list — powers the "browse all profiles" view. This is the true
 // system-wide catalog (unlike /profiles/digests, which only returns profiles
 // whose assignment applies to a specific device group path).
